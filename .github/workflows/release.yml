@@ -38,7 +38,14 @@ jobs:
         working-directory: client
         shell: bash
     steps:
+      # The repo root has old planning files with double quotes in their names, which Windows can't
+      # create. Check out only what the build needs.
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /client/
+            /LICENSE
+          sparse-checkout-cone-mode: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release --locked -p garden_ui
