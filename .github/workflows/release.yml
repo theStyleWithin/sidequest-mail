@@ -71,6 +71,9 @@ jobs:
         working-directory: .
         run: cat "${RUNNER_TEMP}/src/source.tar.gz" | tar -xz -f - 
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
       - name: Build
         run: |
           # OpenSSL is compiled from source here and needs a real Windows Perl and NASM, not the
@@ -83,7 +86,9 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$VERSION" packaging/windows/sidequest-mail.iss
+          # Git Bash would rewrite "/D..." as a file path; turn that off for this command.
+          export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$VERSION" "packaging\\windows\\sidequest-mail.iss"
       - name: Portable build
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
