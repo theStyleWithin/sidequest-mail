@@ -2,13 +2,14 @@ use crate::demo;
 use crate::style::{self, Palette};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Frame, Layout, Margin, Pos2, Rect, Sense, TextStyle, Ui, text::LayoutJob, vec2};
 use garden_core::compose::{self, Draft};
+use garden_core::paths::{self, ChooseInfo, Drive};
 use garden_core::prefs::{self, Prefs};
 use garden_core::quotes::{self, Quote};
 use garden_core::reader::{self, AccountView};
 use garden_core::rusqlite::Connection;
 use garden_core::store::{self, Protection};
 use garden_core::theme::{BUILTIN, Labels, Theme};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zeroize::Zeroize;
 
@@ -48,6 +49,15 @@ struct Welcome {
     error: Option<String>,
 }
 
+/// First-run screen: where should the data live? Nothing is chosen for the person.
+struct Chooser {
+    info: ChooseInfo,
+    /// The folder being browsed; `None` shows the list of drives.
+    browse: Option<PathBuf>,
+    new_folder: String,
+    error: Option<String>,
+}
+
 enum PwAction {
     Add(String),
     Remove,
@@ -78,6 +88,10 @@ pub struct GardenApp {
     welcome: Option<Welcome>,
     db_path: Option<PathBuf>,
     guest: bool,
+    chooser: Option<Chooser>,
+    drives: Vec<Drive>,
+    choice_ctx: Option<(Option<PathBuf>, Option<PathBuf>)>,
+    forget_msg: Option<String>,
     portable: Option<String>,
     prefs: Prefs,
     prefs_path: Option<PathBuf>,
@@ -97,6 +111,16 @@ pub struct GardenApp {
     query: String,
     compose: Option<Compose>,
     outbox: Vec<Queued>,
+}
+
+/// Sub-folders of `dir` (hidden ones skipped), sorted, at most 500.
+fn list_dirs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).filter(|(n, _)| !n.starts_with('.')).collect())
+        .unwrap_or_default();
+    v.sort_by_key(|(n, _)| n.to_lowercase());
+    v.truncate(500);
+    v
 }
 
 fn now() -> i64 {
@@ -148,6 +172,10 @@ impl GardenApp {
             welcome: None,
             db_path: None,
             guest: false,
+            chooser: None,
+            drives: Vec::new(),
+            choice_ctx: None,
+            forget_msg: None,
             portable: None,
             prefs: Prefs::default(),
             prefs_path: None,
@@ -197,24 +225,67 @@ impl GardenApp {
     /// person chose to skip that screen.
     pub fn locked(path: PathBuf) -> Self {
         let mut app = Self::new();
-        app.accounts = Vec::new();
-        app.msg = None;
+        app.start_at(path);
+        app
+    }
+
+    fn start_at(&mut self, path: PathBuf) {
+        self.accounts = Vec::new();
+        self.msg = None;
         let mut pp = path.as_os_str().to_owned();
         pp.push(".prefs.json");
-        app.prefs_path = Some(PathBuf::from(pp));
-        app.prefs = prefs::load(app.prefs_path.as_ref().unwrap());
-        app.db_path = Some(path.clone());
-        app.next_quote();
+        self.prefs_path = Some(PathBuf::from(pp));
+        self.prefs = prefs::load(self.prefs_path.as_ref().unwrap());
+        self.db_path = Some(path.clone());
+        self.next_quote();
         match store::protection_of(&path) {
-            Some(Protection::Passphrase) => app.lock = Some(LockState { path, pass: String::new(), error: None, focused: false }),
-            Some(Protection::KeyFile) if app.prefs.skip_welcome => {
-                if let Err(e) = app.open_keyfile_mailbox() {
-                    app.welcome = Some(Welcome { exists: true, name: String::new(), pass: String::new(), pass2: String::new(), error: Some(e) });
+            Some(Protection::Passphrase) => self.lock = Some(LockState { path, pass: String::new(), error: None, focused: false }),
+            Some(Protection::KeyFile) if self.prefs.skip_welcome => {
+                if let Err(e) = self.open_keyfile_mailbox() {
+                    self.welcome = Some(Welcome { exists: true, name: String::new(), pass: String::new(), pass2: String::new(), error: Some(e) });
                 }
             }
-            other => app.welcome = Some(Welcome { exists: other.is_some(), name: String::new(), pass: String::new(), pass2: String::new(), error: None }),
+            other => self.welcome = Some(Welcome { exists: other.is_some(), name: String::new(), pass: String::new(), pass2: String::new(), error: None }),
         }
+    }
+
+    /// First run: ask where the data should live. Nothing is chosen, created or saved until the
+    /// person picks a folder.
+    pub fn choosing(info: ChooseInfo) -> Self {
+        let mut app = Self::new();
+        app.accounts = Vec::new();
+        app.msg = None;
+        app.drives = info.drives.clone();
+        app.choice_ctx = Some((info.exe_dir.clone(), info.user_file.clone()));
+        app.chooser = Some(Chooser { info, browse: None, new_folder: String::new(), error: None });
         app
+    }
+
+    /// Remember where the program and this computer keep the choice, so Settings can forget it.
+    pub fn set_choice_context(&mut self, exe_dir: Option<PathBuf>, user_file: Option<PathBuf>, drives: Vec<Drive>) {
+        self.choice_ctx = Some((exe_dir, user_file));
+        self.drives = drives;
+    }
+
+    /// The person picked `dir` as the data folder. It must already exist and be writable.
+    pub fn choose_folder(&mut self, dir: PathBuf) -> Result<(), String> {
+        if !dir.is_dir() {
+            return Err("That folder does not exist.".into());
+        }
+        let probe = dir.join(".sidequest-write-test");
+        std::fs::write(&probe, b"x").map_err(|_| "Sidequest Mail can't write to that folder.".to_string())?;
+        let _ = std::fs::remove_file(&probe);
+        let (exe, user) = self.choice_ctx.clone().unwrap_or((None, None));
+        let remembered = paths::save_choice(&dir, exe.as_deref(), user.as_deref()).is_ok();
+        let on_drive = paths::on_drive(&dir, &self.drives).is_some();
+        let shown = dir.to_string_lossy().into_owned();
+        self.chooser = None;
+        self.start_at(dir.join("mail.db"));
+        self.set_portable(on_drive, shown);
+        if !remembered {
+            self.forget_msg = Some("Couldn't remember this choice; you'll be asked again next time.".into());
+        }
+        Ok(())
     }
 
     /// Tell the app it is running from a portable folder (e.g. a USB stick).
@@ -356,6 +427,154 @@ impl GardenApp {
         });
     }
 
+    fn chooser_screen(&mut self, ctx: &egui::Context, p: &Palette, f: &dyn Fn(f32) -> FontId) {
+        let mut pick: Option<PathBuf> = None;
+        let mut go_to: Option<Option<PathBuf>> = None; // Some(None) = back to the drive list
+        let mut make: Option<String> = None;
+        egui::CentralPanel::default().frame(Frame::none().fill(p.bg)).show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(PAD * 2.0);
+                    self.draw_quote(ui, p, f);
+                    ui.add_space(PAD * 2.0);
+                    ui.label(egui::RichText::new("Where should Sidequest Mail keep your data?").font(f(22.0)).color(p.text));
+                    ui.add_space(8.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(520.0);
+                        ui.add(egui::Label::new(egui::RichText::new("Your mail and settings live in one folder that you choose. Nothing is chosen for you: make a folder (for example \"Sidequest Mail\") where you want it, open it here, then press Use this folder.").font(f(13.0)).color(p.weak)).halign(Align::Center));
+                    });
+                    ui.add_space(PAD);
+                    let Some(ch) = self.chooser.as_mut() else { return };
+                    if let Some(m) = &ch.info.missing {
+                        let warn = style::readable(Color32::from_rgb(230, 170, 60), p.bg, p.text);
+                        ui.scope(|ui| {
+                            ui.set_max_width(520.0);
+                            ui.add(egui::Label::new(egui::RichText::new(format!("Your data folder ({}) can't be found. If it is on a drive, plug the drive back in and restart, or choose a folder again.", m.display())).font(f(13.0)).color(warn)).halign(Align::Center));
+                        });
+                        ui.add_space(PAD);
+                    }
+                    match ch.browse.clone() {
+                        None => {
+                            if ch.info.drives.is_empty() {
+                                ui.label(egui::RichText::new("No external drives found. Plug one in and restart, or browse this computer.").font(f(13.0)).color(p.weak));
+                                ui.add_space(8.0);
+                            }
+                            for (i, d) in ch.info.drives.iter().enumerate() {
+                                let from = ch.info.running_from == Some(i);
+                                if from {
+                                    ui.label(egui::RichText::new("Sidequest Mail is running from this drive: suggested").font(f(12.0)).color(p.accent));
+                                } else if d.removable {
+                                    ui.label(egui::RichText::new("External drive").font(f(12.0)).color(p.weak));
+                                } else {
+                                    ui.label(egui::RichText::new("Mounted drive").font(f(12.0)).color(p.weak));
+                                }
+                                let fs = if d.fs.is_empty() { String::new() } else { format!("  ·  {}", d.fs) };
+                                if ui.add_sized([480.0, 40.0], egui::Button::new(format!("{}  ·  {}{fs}", d.name, d.mount.display()))).clicked() {
+                                    go_to = Some(Some(d.mount.clone()));
+                                }
+                                if let Some(w) = paths::fs_warning(&d.fs) {
+                                    ui.add(egui::Label::new(egui::RichText::new(w).font(f(12.0)).color(p.weak)).halign(Align::Center));
+                                }
+                                ui.add_space(8.0);
+                            }
+                            ui.add_space(8.0);
+                            if ui.add_sized([480.0, 32.0], egui::Button::new("Browse this computer…")).clicked() {
+                                let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).filter(|h| h.is_dir()).unwrap_or_else(|| PathBuf::from("/"));
+                                go_to = Some(Some(home));
+                            }
+                            if let Some(std_dir) = ch.info.standard.clone() {
+                                ui.add_space(8.0);
+                                if ui.add_sized([480.0, 32.0], egui::Button::new("Use the standard folder on this computer")).on_hover_text(std_dir.display().to_string()).clicked() {
+                                    let _ = std::fs::create_dir_all(&std_dir);
+                                    pick = Some(std_dir.clone());
+                                }
+                                ui.label(egui::RichText::new(std_dir.display().to_string()).font(f(11.0)).color(p.weak));
+                            }
+                        }
+                        Some(cur) => {
+                            ui.label(egui::RichText::new(cur.display().to_string()).font(f(13.0)).color(p.text));
+                            if let Some(w) = paths::fs_type(&cur).and_then(|t| paths::fs_warning(&t)) {
+                                ui.label(egui::RichText::new(w).font(f(12.0)).color(p.weak));
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(((ui.available_width() - 480.0) / 2.0).max(0.0));
+                                if ui.add_sized([236.0, 32.0], egui::Button::new("Up")).clicked() {
+                                    go_to = Some(cur.parent().map(Path::to_path_buf));
+                                }
+                                if ui.add_sized([236.0, 32.0], egui::Button::new("Back to drives")).clicked() {
+                                    go_to = Some(None);
+                                }
+                            });
+                            ui.add_space(8.0);
+                            Frame::none().fill(p.surface).inner_margin(Margin::same(8.0)).show(ui, |ui| {
+                                ui.set_width(464.0);
+                                egui::ScrollArea::vertical().id_salt("dirs").max_height(200.0).show(ui, |ui| {
+                                    let dirs = list_dirs(&cur);
+                                    if dirs.is_empty() {
+                                        ui.label(egui::RichText::new("No folders here.").font(f(13.0)).color(p.weak));
+                                    }
+                                    for (name, path) in dirs {
+                                        if ui.add_sized([448.0, 28.0], egui::Button::new(format!(">  {name}")).frame(false)).clicked() {
+                                            go_to = Some(Some(path));
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(((ui.available_width() - 480.0) / 2.0).max(0.0));
+                                ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut ch.new_folder).hint_text("New folder name").vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
+                                if ui.add_sized([152.0, 32.0], egui::Button::new("Create folder")).clicked() {
+                                    make = Some(ch.new_folder.clone());
+                                }
+                            });
+                            ui.add_space(PAD);
+                            if ui.add_sized([480.0, 36.0], egui::Button::new("Use this folder")).clicked() {
+                                pick = Some(cur.clone());
+                            }
+                        }
+                    }
+                    if let Some(e) = &ch.error {
+                        ui.add_space(8.0);
+                        ui.colored_label(style::readable(Color32::from_rgb(230, 80, 80), p.bg, p.text), e);
+                    }
+                    ui.add_space(PAD * 2.0);
+                });
+            });
+        });
+        if let Some(target) = go_to {
+            if let Some(ch) = self.chooser.as_mut() {
+                ch.browse = target;
+                ch.error = None;
+            }
+        }
+        if let Some(name) = make {
+            if let Some(ch) = self.chooser.as_mut() {
+                let name = name.trim().to_string();
+                let bad = name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']);
+                match (&ch.browse, bad) {
+                    (Some(cur), false) => match std::fs::create_dir(cur.join(&name)) {
+                        Ok(()) => {
+                            ch.browse = Some(cur.join(&name));
+                            ch.new_folder.clear();
+                            ch.error = None;
+                        }
+                        Err(e) => ch.error = Some(format!("Couldn't create the folder: {e}")),
+                    },
+                    _ => ch.error = Some("Use a plain folder name, without slashes.".into()),
+                }
+            }
+        }
+        if let Some(dir) = pick {
+            if let Err(e) = self.choose_folder(dir) {
+                if let Some(ch) = self.chooser.as_mut() {
+                    ch.error = Some(e);
+                }
+            }
+        }
+    }
+
     fn welcome_screen(&mut self, ctx: &egui::Context, p: &Palette, f: &dyn Fn(f32) -> FontId) {
         let mut create = false;
         let mut open = false;
@@ -451,6 +670,7 @@ impl GardenApp {
         let mut open = true;
         let mut pw_action: Option<PwAction> = None;
         let mut quotes_changed = false;
+        let mut forget = false;
         let mut show_another = false;
         let protection = if self.conn.is_some() && !self.guest { self.db_path.as_deref().and_then(store::protection_of) } else { None };
         egui::Window::new("Settings").anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(480.0).show(ctx, |ui| {
@@ -505,6 +725,18 @@ impl GardenApp {
                 self.prefs.quotes.custom.remove(i);
                 quotes_changed = true;
             }
+            if let (Some(dir), false) = (self.db_path.as_deref().and_then(Path::parent), self.guest) {
+                ui.add_space(12.0);
+                ui.separator();
+                ui.label(egui::RichText::new("Data folder").strong().color(p.text));
+                ui.label(egui::RichText::new(dir.display().to_string()).size(12.0).color(p.weak));
+                if self.choice_ctx.is_some() && ui.button("Ask me where to keep it next start").on_hover_text("Your mail is not moved or deleted").clicked() {
+                    forget = true;
+                }
+                if let Some(m) = &self.forget_msg {
+                    ui.label(egui::RichText::new(m).size(12.0).color(p.weak));
+                }
+            }
             if let Some(prot) = protection {
                 ui.add_space(12.0);
                 ui.separator();
@@ -547,6 +779,12 @@ impl GardenApp {
         });
         if !open {
             self.settings_open = false;
+        }
+        if forget {
+            if let Some((exe, user)) = self.choice_ctx.clone() {
+                paths::forget_choice(exe.as_deref(), user.as_deref());
+                self.forget_msg = Some("Done. You'll be asked next time you start. Your mail was not touched.".into());
+            }
         }
         if quotes_changed {
             self.prefs.sanitize();
@@ -642,6 +880,10 @@ impl GardenApp {
             _ => egui::FontFamily::Proportional,
         };
         let f = |size: f32| FontId::new(size, fam.clone());
+        if self.chooser.is_some() {
+            self.chooser_screen(ctx, &p, &f);
+            return;
+        }
         if self.lock.is_some() {
             self.lock_screen(ctx, &p, &f);
             self.settings_window(ctx, &p);
@@ -1121,5 +1363,73 @@ mod tests {
         let again = GardenApp::locked(path);
         assert_eq!(again.prefs.quotes.custom.len(), 1);
         assert!(again.quote.is_some());
+    }
+
+    fn chooser_env(name: &str) -> (PathBuf, ChooseInfo) {
+        let base = temp_path(name).parent().unwrap().to_path_buf();
+        let exe = base.join("app");
+        std::fs::create_dir_all(&exe).unwrap();
+        let info = ChooseInfo {
+            drives: vec![Drive { mount: base.clone(), fs: "exfat".into(), name: "STICK".into(), removable: true }],
+            running_from: Some(0),
+            standard: Some(base.join("standard")),
+            missing: None,
+            exe_dir: Some(exe),
+            user_file: Some(base.join("cfg").join("location.txt")),
+        };
+        (base, info)
+    }
+
+    #[test]
+    fn first_run_asks_and_chooses_nothing_by_itself() {
+        let (base, info) = chooser_env("ask");
+        let mut app = GardenApp::choosing(info);
+        assert!(frame(&mut app) > 0, "chooser draws");
+        assert!(app.chooser.is_some() && app.conn.is_none() && app.welcome.is_none());
+        assert!(!base.join("standard").exists() && !base.join("cfg").exists(), "nothing created or saved before the person picks");
+        assert!(!base.join("app").join("sidequest-location.txt").exists());
+    }
+
+    #[test]
+    fn picking_a_folder_remembers_it_and_goes_on_to_the_welcome_screen() {
+        let (base, info) = chooser_env("pick");
+        let mut app = GardenApp::choosing(info);
+        let mine = base.join("Sidequest Mail"); // the person makes this folder themselves
+        std::fs::create_dir_all(&mine).unwrap();
+        app.choose_folder(mine.clone()).unwrap();
+        assert!(app.chooser.is_none() && app.welcome.is_some());
+        assert_eq!(app.db_path.as_deref(), Some(mine.join("mail.db").as_path()));
+        assert!(app.portable.is_some(), "the folder is on a listed drive, so the drive note shows");
+        assert!(frame(&mut app) > 0);
+        assert!(base.join("cfg").join("location.txt").exists());
+        // next start: no question, straight to the welcome screen in that folder
+        assert!(matches!(garden_core::paths::saved_choice(Some(&base.join("app")), Some(&base.join("cfg").join("location.txt"))), Some(garden_core::paths::Saved::Found(_))));
+    }
+
+    #[test]
+    fn a_missing_or_unwritable_folder_is_refused() {
+        let (base, info) = chooser_env("refuse");
+        let mut app = GardenApp::choosing(info);
+        assert!(app.choose_folder(base.join("does-not-exist")).is_err());
+        assert!(app.chooser.is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = base.join("readonly");
+            std::fs::create_dir_all(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+            // running as root can write anywhere, so only check when the folder really is read-only
+            if std::fs::write(ro.join("t"), b"x").is_err() {
+                assert!(app.choose_folder(ro).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn missing_earlier_choice_is_explained() {
+        let (_b, mut info) = chooser_env("gone");
+        info.missing = Some(PathBuf::from("/run/media/ada/STICK/Sidequest Mail"));
+        let mut app = GardenApp::choosing(info);
+        assert!(frame(&mut app) > 0);
     }
 }

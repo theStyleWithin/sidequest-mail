@@ -22,17 +22,26 @@ user-owned data, interoperable by default.
 2. Pick a stack and add build/test commands here.
 3. Choose a license (none added yet on purpose).
 
-## Run it from a USB stick or external drive
+## Where your data lives
 
-Copy the program to the drive and put an empty file called `portable.txt` beside it. Everything
-(mailbox, key file, settings) is then kept in a `sidequest-data/` folder on that drive, and nothing
-is written to the computer it is plugged into. Without that file, data goes in the usual per-user
-folder (`~/.local/share/sidequest-mail` on Linux).
+The first time you start, Sidequest Mail asks where to keep your data, and **chooses nothing for you**.
+It lists the drives it can see (USB sticks, external disks), and if the program itself is running
+from one of them it says so and suggests it. You make a folder where you want it (for example
+`Sidequest Mail` on your drive), open it in the app and press **Use this folder**. You can also use
+the standard folder on this computer. Everything (mailbox, key file, settings) is kept inside that
+one folder, and the choice is remembered: on this computer, and in a small note beside the program
+(stored relative to it, so it still works when the drive is mounted somewhere else). If the drive is
+missing next time, the app tells you and asks again. **Settings > Data folder** can make it ask again;
+your mail is never moved or deleted by that.
+
+Prefer to skip the question? Put an empty `portable.txt` beside the program: data then goes in a
+`sidequest-data/` folder there, with no question asked.
 
 Works on btrfs, ext4, xfs, f2fs, ZFS, exFAT and NTFS. FAT32 works too, but its 4 GB file limit caps the
 mailbox size (the app warns you). Drives without Unix permissions are fine; the app just can't
-restrict the files there, so use a passphrase. On btrfs a new data folder is marked no-copy-on-write
-so the database doesn't fragment (best effort). Pass `GARDEN_DEMO=1` for demo data.
+restrict the files there, so use a passphrase. On btrfs a new `sidequest-data/` folder is marked
+no-copy-on-write so the database doesn't fragment (best effort). Pass `GARDEN_DEMO=1` for demo data
+or `GARDEN_DB=<file>` to open a specific mailbox.
 
 ## Run the UI
 

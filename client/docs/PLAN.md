@@ -70,6 +70,7 @@ milestone. Verify current provider rules before building.
 
 - Welcome screen: a quote, create-or-open, optional passphrase, "Continue as guest" (in memory, nothing saved), and Settings with quote management (categories, your own quotes, show another) plus add/remove passphrase. The quote engine is copied from the author's Sudo Make Art; the author's own sayings are credited to Sidequest Mail.
 - Portable mode: `portable.txt` beside the program keeps all data in `sidequest-data/` on the drive. Filesystem-aware (btrfs no-CoW on a new folder, FAT32 size warning, no-permission drives tolerated).
+- First-run "where should your data live?" screen: lists drives, flags the one the program runs from, in-app folder browser; nothing is chosen for the person. Choice remembered (relative note beside the program travels with a drive); Settings can forget it.
 
 ## Next step
 Adversarial security review of the whole path (storage, sync, parsing, compose), then SMTP send
