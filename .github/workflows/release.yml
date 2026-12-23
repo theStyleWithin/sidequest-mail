@@ -38,22 +38,38 @@ jobs:
             client/dist/sidequest-mail-*.tar.gz
             client/dist/SHA256SUMS-linux
 
+  # Windows can't check this repo out with git: some old planning files at the root have double
+  # quotes in their names. So Linux packs up just what the Windows build needs and Windows unpacks that.
+  source:
+    name: Source for Windows
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - run: tar -czf source.tar.gz client LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: source.tar.gz
+
   windows:
     name: Windows (installer + portable)
+    needs: source
     runs-on: windows-latest
     defaults:
       run:
         working-directory: client
         shell: bash
     steps:
-      # The repo root has old planning files with double quotes in their names, which Windows can't
-      # create. Check out only what the build needs.
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          sparse-checkout: |
-            /client/
-            /LICENSE
-          sparse-checkout-cone-mode: false
+          name: source
+          path: ${{ runner.temp }}/src
+      - name: Unpack the source
+        working-directory: .
+        run: tar -xzf "${RUNNER_TEMP}/src/source.tar.gz" -C .
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release --locked -p garden_ui
