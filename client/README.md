@@ -43,6 +43,17 @@ restrict the files there, so use a passphrase. On btrfs a new `sidequest-data/` 
 no-copy-on-write so the database doesn't fragment (best effort). Pass `GARDEN_DEMO=1` for demo data
 or `GARDEN_DB=<file>` to open a specific mailbox.
 
+## Storage
+
+There is **no storage limit** unless you set one: Sidequest Mail will use as much of your drive as
+you give it, so it is fine on a 1 TB disk. If you want a cap, **Settings > Storage** has an optional
+limit (in MB, GB or TB, 50 MB or more) and an optional "always keep this much free on the drive"
+guard, both off by default, and a meter that shows what is used and what the drive has free. It
+measures the data folder, so it works on an external drive. When a limit is reached, only new
+downloads pause: mail you already have stays, the newest mail is downloaded first, nothing is ever
+deleted at your provider, and the rest comes down on a later sync once you raise the limit or free
+space.
+
 ## Run the UI
 
 ```bash

@@ -2,6 +2,7 @@ use crate::demo;
 use crate::style::{self, Palette};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Frame, Layout, Margin, Pos2, Rect, Sense, TextStyle, Ui, text::LayoutJob, vec2};
 use garden_core::compose::{self, Draft};
+use garden_core::limits;
 use garden_core::paths::{self, ChooseInfo, Drive};
 use garden_core::prefs::{self, Prefs};
 use garden_core::quotes::{self, Quote};
@@ -58,6 +59,32 @@ struct Chooser {
     error: Option<String>,
 }
 
+/// Settings > Storage. There is no limit unless the person switches one on.
+#[derive(Default)]
+struct StorageUi {
+    cap_on: bool,
+    cap_value: String,
+    cap_unit: usize, // 0 MB, 1 GB, 2 TB
+    keep_on: bool,
+    keep_value: String,
+    msg: Option<String>,
+    /// (when measured, bytes used, bytes free on the drive)
+    cache: Option<(std::time::Instant, u64, Option<u64>)>,
+}
+
+const UNITS: [&str; 3] = ["MB", "GB", "TB"];
+
+/// Show a stored size in the biggest unit that gives a tidy number.
+fn split_mb(mb: u64) -> (String, usize) {
+    if mb >= 1024 * 1024 && mb % (1024 * 1024) == 0 {
+        ((mb / (1024 * 1024)).to_string(), 2)
+    } else if mb >= 1024 && mb % 1024 == 0 {
+        ((mb / 1024).to_string(), 1)
+    } else {
+        (mb.to_string(), 0)
+    }
+}
+
 enum PwAction {
     Add(String),
     Remove,
@@ -88,6 +115,7 @@ pub struct GardenApp {
     welcome: Option<Welcome>,
     db_path: Option<PathBuf>,
     guest: bool,
+    storage: StorageUi,
     chooser: Option<Chooser>,
     drives: Vec<Drive>,
     choice_ctx: Option<(Option<PathBuf>, Option<PathBuf>)>,
@@ -172,6 +200,7 @@ impl GardenApp {
             welcome: None,
             db_path: None,
             guest: false,
+            storage: StorageUi::default(),
             chooser: None,
             drives: Vec::new(),
             choice_ctx: None,
@@ -237,6 +266,7 @@ impl GardenApp {
         self.prefs_path = Some(PathBuf::from(pp));
         self.prefs = prefs::load(self.prefs_path.as_ref().unwrap());
         self.db_path = Some(path.clone());
+        self.load_storage_fields();
         self.next_quote();
         match store::protection_of(&path) {
             Some(Protection::Passphrase) => self.lock = Some(LockState { path, pass: String::new(), error: None, focused: false }),
@@ -291,6 +321,18 @@ impl GardenApp {
     /// Tell the app it is running from a portable folder (e.g. a USB stick).
     pub fn set_portable(&mut self, on: bool, dir: String) {
         self.portable = on.then_some(dir);
+    }
+
+    fn load_storage_fields(&mut self) {
+        let st = &mut self.storage;
+        st.cap_on = self.prefs.storage_cap_mb.is_some();
+        if let Some(mb) = self.prefs.storage_cap_mb {
+            (st.cap_value, st.cap_unit) = split_mb(mb);
+        }
+        st.keep_on = self.prefs.keep_free_mb.is_some();
+        if let Some(mb) = self.prefs.keep_free_mb {
+            st.keep_value = (mb as f64 / 1024.0).to_string();
+        }
     }
 
     fn finish_open(&mut self, conn: Connection) -> Result<(), String> {
@@ -671,9 +713,20 @@ impl GardenApp {
         let mut pw_action: Option<PwAction> = None;
         let mut quotes_changed = false;
         let mut forget = false;
+        let mut storage_changed = false;
         let mut show_another = false;
+        let real_mailbox = self.conn.is_some() && !self.guest;
+        if real_mailbox {
+            if let Some(d) = self.db_path.as_deref().and_then(Path::parent).map(Path::to_path_buf) {
+                if self.storage.cache.as_ref().is_none_or(|c| c.0.elapsed().as_secs() >= 3) {
+                    self.storage.cache = Some((std::time::Instant::now(), limits::usage(&d), limits::free_space(&d)));
+                }
+                ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            }
+        }
         let protection = if self.conn.is_some() && !self.guest { self.db_path.as_deref().and_then(store::protection_of) } else { None };
         egui::Window::new("Settings").anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(480.0).show(ctx, |ui| {
+          egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 120.0).max(240.0)).show(ui, |ui| {
             ui.label(egui::RichText::new("Home quotes").strong().color(p.text));
             ui.add_space(4.0);
             let q = &mut self.prefs.quotes;
@@ -724,6 +777,88 @@ impl GardenApp {
             if let Some(i) = remove {
                 self.prefs.quotes.custom.remove(i);
                 quotes_changed = true;
+            }
+            if real_mailbox {
+                ui.add_space(12.0);
+                ui.separator();
+                ui.label(egui::RichText::new("Storage").strong().color(p.text));
+                let (used, free) = self.storage.cache.as_ref().map_or((0, None), |c| (c.1, c.2));
+                let cap = self.prefs.storage_cap_mb.map(|m| m * limits::MB);
+                let mut line = format!("Sidequest Mail is using {}", limits::fmt_bytes(used));
+                match cap {
+                    Some(c) => line += &format!(" of your {} limit.", limits::fmt_bytes(c)),
+                    None => line += ". No limit is set, so it uses as much space as your drive has.",
+                }
+                if let Some(f) = free {
+                    line += &format!(" This drive has about {} free.", limits::fmt_bytes(f));
+                }
+                ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(p.weak)));
+                if let Some(c) = cap {
+                    let frac = (used as f32 / c as f32).clamp(0.0, 1.0);
+                    ui.add(egui::ProgressBar::new(frac).desired_width(420.0).fill(if frac >= 0.8 { Color32::from_rgb(230, 170, 60) } else { p.accent }));
+                    if used >= c {
+                        ui.label(egui::RichText::new("You have hit your limit, so new mail is paused. It stays at your provider and downloads when you raise the limit or free some space.").size(12.0).color(p.weak));
+                    } else if frac >= 0.8 {
+                        ui.label(egui::RichText::new("You are close to your limit.").size(12.0).color(p.weak));
+                    }
+                }
+                ui.add_space(4.0);
+                let mut on = self.storage.cap_on;
+                if ui.checkbox(&mut on, "Limit how much space Sidequest Mail can use").changed() {
+                    self.storage.cap_on = on;
+                    if !on {
+                        self.prefs.storage_cap_mb = None;
+                        storage_changed = true;
+                    }
+                }
+                if self.storage.cap_on {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.storage.cap_value).desired_width(80.0).hint_text("e.g. 30"));
+                        egui::ComboBox::from_id_salt("cap-unit").width(64.0).selected_text(UNITS[self.storage.cap_unit]).show_ui(ui, |ui| {
+                            for (i, u) in UNITS.iter().enumerate() {
+                                ui.selectable_value(&mut self.storage.cap_unit, i, *u);
+                            }
+                        });
+                        if ui.button("Set limit").clicked() {
+                            match self.storage.cap_value.trim().parse::<f64>().map_err(|_| "Enter a number.").and_then(|v| limits::parse_mb(v, UNITS[self.storage.cap_unit])) {
+                                Ok(mb) => {
+                                    self.prefs.storage_cap_mb = Some(mb);
+                                    self.storage.msg = Some(format!("Limit set to {}.", limits::fmt_bytes(mb * limits::MB)));
+                                    storage_changed = true;
+                                }
+                                Err(e) => self.storage.msg = Some(e.to_string()),
+                            }
+                        }
+                    });
+                }
+                let mut keep = self.storage.keep_on;
+                if ui.checkbox(&mut keep, "Always keep some space free on this drive").changed() {
+                    self.storage.keep_on = keep;
+                    if !keep {
+                        self.prefs.keep_free_mb = None;
+                        storage_changed = true;
+                    }
+                }
+                if self.storage.keep_on {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.storage.keep_value).desired_width(80.0).hint_text("e.g. 20"));
+                        ui.label("GB");
+                        if ui.button("Set").clicked() {
+                            match self.storage.keep_value.trim().parse::<f64>() {
+                                Ok(g) if g.is_finite() && g > 0.0 => {
+                                    self.prefs.keep_free_mb = Some((g * 1024.0).round() as u64);
+                                    self.storage.msg = Some(format!("Mail will pause when the drive is down to {g} GB free."));
+                                    storage_changed = true;
+                                }
+                                _ => self.storage.msg = Some("Enter a number above zero.".into()),
+                            }
+                        }
+                    });
+                }
+                if let Some(m) = &self.storage.msg {
+                    ui.label(egui::RichText::new(m).size(12.0).color(p.weak));
+                }
+                ui.label(egui::RichText::new("Optional, and off unless you turn it on. At a limit, only new downloads stop: mail you already have stays, nothing is deleted at your provider, and the rest downloads once there is room. The meter is approximate.").size(11.0).color(p.weak));
             }
             if let (Some(dir), false) = (self.db_path.as_deref().and_then(Path::parent), self.guest) {
                 ui.add_space(12.0);
@@ -776,6 +911,7 @@ impl GardenApp {
                     ui.label(egui::RichText::new(m).size(12.0).color(style::readable(Color32::from_rgb(230, 80, 80), p.surface, p.text)));
                 }
             }
+          });
         });
         if !open {
             self.settings_open = false;
@@ -785,6 +921,10 @@ impl GardenApp {
                 paths::forget_choice(exe.as_deref(), user.as_deref());
                 self.forget_msg = Some("Done. You'll be asked next time you start. Your mail was not touched.".into());
             }
+        }
+        if storage_changed {
+            self.storage.cache = None;
+            quotes_changed = true;
         }
         if quotes_changed {
             self.prefs.sanitize();
@@ -901,8 +1041,13 @@ impl GardenApp {
                     ui.label(egui::RichText::new(if self.guest { "Guest session: nothing is saved" } else { "This mailbox has no mail yet" }).font(f(20.0)).color(p.text));
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new("Mirror an account into it with:  cargo run -p garden_imap --example mirror -- <this file>").font(f(13.0)).color(p.weak));
+                    ui.add_space(PAD);
+                    if ui.add_sized([160.0, 32.0], egui::Button::new("Settings")).clicked() {
+                        self.settings_open = true;
+                    }
                 });
             });
+            self.settings_window(ctx, &p);
             return;
         }
         let real = self.conn.is_some();
@@ -1431,5 +1576,35 @@ mod tests {
         info.missing = Some(PathBuf::from("/run/media/ada/STICK/Sidequest Mail"));
         let mut app = GardenApp::choosing(info);
         assert!(frame(&mut app) > 0);
+    }
+
+    #[test]
+    fn storage_is_unlimited_by_default_and_a_limit_is_remembered_only_if_set() {
+        let path = temp_path("storage");
+        let mut app = GardenApp::locked(path.clone());
+        app.create_mailbox("", "", "").unwrap();
+        assert_eq!(app.prefs.storage_cap_mb, None, "no limit unless the person sets one");
+        assert_eq!(app.prefs.keep_free_mb, None);
+        app.settings_open = true;
+        assert!(frame(&mut app) > 0, "Settings with the Storage section draws");
+        assert!(!app.storage.cap_on);
+        // the person sets 30 GB
+        app.prefs.storage_cap_mb = Some(30 * 1024);
+        app.save_prefs();
+        drop(app);
+        let mut app = GardenApp::locked(path);
+        app.open_keyfile_mailbox().unwrap();
+        assert_eq!(app.prefs.storage_cap_mb, Some(30 * 1024));
+        assert!(app.storage.cap_on && app.storage.cap_value == "30" && app.storage.cap_unit == 1, "shown as 30 GB");
+        app.settings_open = true;
+        assert!(frame(&mut app) > 0);
+    }
+
+    #[test]
+    fn sizes_show_in_a_tidy_unit() {
+        assert_eq!(split_mb(500), ("500".into(), 0));
+        assert_eq!(split_mb(30 * 1024), ("30".into(), 1));
+        assert_eq!(split_mb(1024 * 1024), ("1".into(), 2));
+        assert_eq!(split_mb(1536), ("1536".into(), 0));
     }
 }

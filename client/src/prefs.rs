@@ -15,6 +15,12 @@ pub struct Prefs {
     pub skip_welcome: bool,
     #[serde(default)]
     pub quotes: QuoteConfig,
+    /// Stop downloading mail when the data folder reaches this many MB. `None` (the default) = no limit.
+    #[serde(default)]
+    pub storage_cap_mb: Option<u64>,
+    /// Stop downloading mail when the drive would have less than this many MB free. `None` = don't care.
+    #[serde(default)]
+    pub keep_free_mb: Option<u64>,
     /// The quote shown last time, so it is not repeated.
     #[serde(default)]
     pub last_quote: String,
@@ -71,6 +77,19 @@ mod tests {
         prefs.quotes.set_enabled("edgy", false);
         save(&p, &prefs).unwrap();
         assert_eq!(load(&p), prefs);
+    }
+
+    #[test]
+    fn storage_limits_default_to_none_and_round_trip() {
+        let p = tmp("lim");
+        assert_eq!(load(&p).storage_cap_mb, None);
+        assert_eq!(load(&p).keep_free_mb, None);
+        let prefs = Prefs { storage_cap_mb: Some(30 * 1024), keep_free_mb: Some(2048), ..Default::default() };
+        save(&p, &prefs).unwrap();
+        assert_eq!(load(&p), prefs);
+        // an old settings file without these keys stays unlimited
+        fs::write(&p, br#"{"display_name":"Ada"}"#).unwrap();
+        assert_eq!(load(&p).storage_cap_mb, None);
     }
 
     #[test]

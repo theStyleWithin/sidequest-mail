@@ -4,6 +4,7 @@
 pub use rusqlite;
 pub mod compose;
 pub mod dates;
+pub mod limits;
 pub mod mirror;
 pub mod paths;
 pub mod prefs;
