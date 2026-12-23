@@ -9,10 +9,25 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Sidequest Mail", options, Box::new(|_cc| {
-            // GARDEN_DB=<file> opens an encrypted mailbox behind an unlock screen; otherwise demo data.
-            let mut app = match std::env::var_os("GARDEN_DB") {
-                Some(path) => app::GardenApp::locked(path.into()),
-                None => app::GardenApp::new(),
+            // Where the mailbox lives: GARDEN_DB=<file> if given; otherwise next to the program in
+            // portable mode (a `portable.txt` file or `sidequest-data` folder beside it, e.g. on a
+            // USB stick); otherwise the usual per-user folder. GARDEN_DEMO=1 shows demo data.
+            let explicit = std::env::var_os("GARDEN_DB").map(std::path::PathBuf::from);
+            let mut app = if std::env::var_os("GARDEN_DEMO").is_some() {
+                app::GardenApp::new()
+            } else if let Some(path) = explicit {
+                app::GardenApp::locked(path)
+            } else if let Some(loc) = garden_core::paths::locate_here() {
+                match garden_core::paths::ensure(&loc) {
+                    Ok(()) => {
+                        let mut a = app::GardenApp::locked(loc.mailbox());
+                        a.set_portable(loc.is_portable(), loc.dir().to_string_lossy().into_owned());
+                        a
+                    }
+                    Err(_) => app::GardenApp::new(),
+                }
+            } else {
+                app::GardenApp::new()
             };
             // Optional: start in a given theme, e.g. GARDEN_THEME=fantasy-rpg
             if let Ok(id) = std::env::var("GARDEN_THEME") {

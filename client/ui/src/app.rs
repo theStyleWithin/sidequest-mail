@@ -78,6 +78,7 @@ pub struct GardenApp {
     welcome: Option<Welcome>,
     db_path: Option<PathBuf>,
     guest: bool,
+    portable: Option<String>,
     prefs: Prefs,
     prefs_path: Option<PathBuf>,
     quote: Option<Quote>,
@@ -147,6 +148,7 @@ impl GardenApp {
             welcome: None,
             db_path: None,
             guest: false,
+            portable: None,
             prefs: Prefs::default(),
             prefs_path: None,
             quote: None,
@@ -213,6 +215,11 @@ impl GardenApp {
             other => app.welcome = Some(Welcome { exists: other.is_some(), name: String::new(), pass: String::new(), pass2: String::new(), error: None }),
         }
         app
+    }
+
+    /// Tell the app it is running from a portable folder (e.g. a USB stick).
+    pub fn set_portable(&mut self, on: bool, dir: String) {
+        self.portable = on.then_some(dir);
     }
 
     fn finish_open(&mut self, conn: Connection) -> Result<(), String> {
@@ -355,8 +362,9 @@ impl GardenApp {
         let mut guest = false;
         let mut settings = false;
         egui::CentralPanel::default().frame(Frame::none().fill(p.bg)).show(ctx, |ui| {
+          egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() / 2.0 - 230.0).max(PAD));
+                ui.add_space((ui.available_height() / 2.0 - 260.0).max(PAD));
                 self.draw_quote(ui, p, f);
                 ui.add_space(PAD * 2.0);
                 ui.label(egui::RichText::new("Sidequest Mail").font(f(26.0)).color(p.text));
@@ -365,7 +373,7 @@ impl GardenApp {
                 let greeting = match (&self.prefs.display_name, w.exists) {
                     (Some(n), true) => format!("Welcome back, {n}."),
                     (_, true) => "Welcome back.".to_string(),
-                    _ => "Create your mailbox. It stays on this computer.".to_string(),
+                    _ => format!("Create your mailbox. It stays on this {}.", if self.portable.is_some() { "drive" } else { "computer" }),
                 };
                 ui.label(egui::RichText::new(greeting).font(f(14.0)).color(p.weak));
                 ui.add_space(PAD);
@@ -394,13 +402,24 @@ impl GardenApp {
                     ui.add_space(8.0);
                     ui.colored_label(style::readable(Color32::from_rgb(230, 80, 80), p.bg, p.text), e);
                 }
+                if let Some(dir) = &self.portable {
+                    ui.add_space(PAD);
+                    ui.scope(|ui| {
+                        ui.set_max_width(420.0);
+                        let warn = garden_core::paths::fs_type(std::path::Path::new(dir)).and_then(|t| garden_core::paths::fs_warning(&t)).map(|w| format!(" {w}")).unwrap_or_default();
+                        let tip = if self.welcome.as_ref().is_some_and(|w| !w.exists) { " If you lose the drive you lose the mail, and with no passphrase anyone who finds it can read it: a passphrase is a good idea here." } else { "" };
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Portable mode: your data lives on this drive, in {dir}.{tip}{warn}")).font(f(12.0)).color(p.weak)).halign(Align::Center));
+                    });
+                }
                 ui.add_space(PAD);
                 guest = ui.add_sized([320.0, 32.0], egui::Button::new("Continue as guest")).clicked();
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Guest: nothing is saved.").font(f(12.0)).color(p.weak));
                 ui.add_space(PAD);
                 settings = ui.link("⚙ Quotes").clicked();
+                ui.add_space(PAD);
             });
+          });
         });
         if settings {
             self.settings_open = true;

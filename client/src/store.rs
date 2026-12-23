@@ -113,7 +113,12 @@ fn restrict(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        // USB sticks and external drives are often FAT/exFAT, which have no file permissions:
+        // there the request is refused, and that is not an error. Anywhere else it must succeed.
+        match fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported) => {}
+            r => r?,
+        }
     }
     let _ = path;
     Ok(())

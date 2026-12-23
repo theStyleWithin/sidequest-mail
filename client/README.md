@@ -22,6 +22,18 @@ user-owned data, interoperable by default.
 2. Pick a stack and add build/test commands here.
 3. Choose a license (none added yet on purpose).
 
+## Run it from a USB stick or external drive
+
+Copy the program to the drive and put an empty file called `portable.txt` beside it. Everything
+(mailbox, key file, settings) is then kept in a `sidequest-data/` folder on that drive, and nothing
+is written to the computer it is plugged into. Without that file, data goes in the usual per-user
+folder (`~/.local/share/sidequest-mail` on Linux).
+
+Works on btrfs, ext4, xfs, f2fs, ZFS, exFAT and NTFS. FAT32 works too, but its 4 GB file limit caps the
+mailbox size (the app warns you). Drives without Unix permissions are fine; the app just can't
+restrict the files there, so use a passphrase. On btrfs a new data folder is marked no-copy-on-write
+so the database doesn't fragment (best effort). Pass `GARDEN_DEMO=1` for demo data.
+
 ## Run the UI
 
 ```bash

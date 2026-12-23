@@ -69,6 +69,7 @@ milestone. Verify current provider rules before building.
   Without `GARDEN_DB` it shows demo data.
 
 - Welcome screen: a quote, create-or-open, optional passphrase, "Continue as guest" (in memory, nothing saved), and Settings with quote management (categories, your own quotes, show another) plus add/remove passphrase. The quote engine is copied from the author's Sudo Make Art; the author's own sayings are credited to Sidequest Mail.
+- Portable mode: `portable.txt` beside the program keeps all data in `sidequest-data/` on the drive. Filesystem-aware (btrfs no-CoW on a new folder, FAT32 size warning, no-permission drives tolerated).
 
 ## Next step
 Adversarial security review of the whole path (storage, sync, parsing, compose), then SMTP send
