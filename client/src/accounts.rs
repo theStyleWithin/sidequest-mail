@@ -19,9 +19,6 @@ impl Sec {
             Sec::StartTls => "starttls",
         }
     }
-    fn from_code(s: &str) -> Sec {
-        if s == "starttls" { Sec::StartTls } else { Sec::Tls }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

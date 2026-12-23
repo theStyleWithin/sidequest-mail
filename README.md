@@ -1,137 +1,99 @@
-# Sidequest Mail — Architecture & Trust
+# Sidequest Mail
 
 > Your inbox is not a raid boss. Treat it like a side quest.
 
-No account. No telemetry. No update server. No ban. [REE Open Source License 2.0](LICENSE).
+A private, offline-first email client for people who care about privacy, and for gamers who'd like
+their inbox to look less like a spreadsheet. It keeps your mail in an **encrypted mailbox on your own
+computer**, works with **Proton Mail** (through Proton Mail Bridge) and **Gmail** (with an app password),
+and talks to nothing except your mail provider.
 
----
+**No account. No telemetry. No update server. No Discord or social media hooks.**
+Licensed under the [REE Open Source License 2.0](LICENSE).
 
-## Architecture
+> **Status: version 0.1, early.** Linux first. It has been tested against local test servers and fake
+> providers, but **not yet against real Gmail or Proton Mail accounts**. Expect rough edges, keep your
+> real mail at your provider (the app never deletes it), and please report what you find.
 
-Two independent send paths. One local store. No Sidequest-operated server.
-   
-┌─────────────────────────────────────────────────┐
-│ Local Account (per-device, no cloud identity) │
-│ │
-│ ┌───────────┐ ┌──────────────────────┐ │
-│ │ SQLite DB │ │ Outbox (local queue) │ │
-│ └───────────┘ └────────┬─────────────┘ │
-│ │ │
-│ ┌─────────────┴─────────────┐ │
-│ │ │ │
-│ ▼ ▼ │
-│ ┌────────────────┐ ┌────────────────┐│
-│ │ Email Worker │ │ Sidequest Worker││
-│ │ (SMTP/IMAP) │ │ (Tailcat P2P) ││
-│ └───────┬────────┘ └───────┬────────┘│
-└─────────────┼───────────────────────────┼────────┘
-│ │
-▼ ▼
-User's mail provider Peer's device
-(Gmail, Fastmail, (via WireGuard tunnel,
-any IMAP/SMTP host) DERP fallback)
+## What it does today
 
-# Sidequest Mail — Messaging Infrastructure Roadmap
+- **Your mail, on your machine.** Mail is mirrored into one encrypted file (SQLCipher). Add a
+  passphrase (Argon2id) or use a key file. It locks itself after 15 idle minutes (you choose).
+- **Offline first.** A top-bar switch sets Offline or Online. Offline, nothing connects. Online, each
+  account syncs in the background, and new mail appears the moment the server says so (IMAP IDLE).
+- **Gmail and Proton Mail.** Gmail with an app password; Proton through the official Bridge app.
+  Read, write, reply, send. Drafts stay in step with your provider's Drafts folder, both ways.
+- **Scam and spoof checker.** Flags look-alike domains, fake "PayPal/Amazon/bank/IRS/courier" senders,
+  links that lie about where they go, forged sender checks (SPF/DKIM/DMARC), fake support numbers and
+  dangerous attachments. Genuine mail from the real company gets a *Verified* tag. About 85 brands.
+- **Ad and tracker scrubber.** Strips ads, tracking pixels and tracking parameters out of what you read,
+  tells you what it removed, and can show you the original. Remote images, scripts and iframes never load.
+- **Honest to your provider.** It signs in the normal way, says plainly who it is (`Sidequest Mail/<version>`)
+  and sends only what you wrote. It does not pretend to be another mail program.
+- **Account tools.** Eject an account to a single file (and import it back anywhere), or hide accounts
+  you don't want in the way. Eject files never contain your password.
+- **Portable.** Run it from a USB stick or external drive and all data stays on that drive.
+- **Seven game-style themes** (Synthwave, Fantasy RPG, Retro Console, Terminal Hacker, Cyberpunk,
+  Kawaii Boba, Minimalist) and a quote engine for the welcome screen.
+- **Small and self-contained.** One Rust program. No `unsafe` code. A CI job audits dependencies for
+  known vulnerabilities every week.
 
-> See [Architecture & Trust](./architecture%20and%20trust) for threat model, design rules, and non-goals.
+### What it doesn't do yet
 
-## Goal
+Gmail browser sign-in (OAuth), Outlook / Microsoft 365, Yahoo, iCloud, Fastmail, Tuta (no IMAP, needs its
+own connector), and generic IMAP/SMTP accounts are shown as "Coming soon". Mail is shown as plain text
+(no rich HTML view). No attachments in drafts. No calendar or contacts.
 
-Local-first messaging with two independent send paths. No Sidequest-operated server.
+## Install
 
-- **Email path:** local store → IMAP in / SMTP out (user's mail provider)
-- **Sidequest path (experimental):** local store → tailcat-rs peer-to-peer (no mail provider)
+Linux is the first-class target. Packages are built on an old glibc (2.27), so one file runs on Debian 10+,
+Ubuntu 18.04+, RHEL/Alma/Rocky 8+, Fedora, openSUSE, and Arch-based systems including CachyOS.
 
-The two paths share a local SQLite store but never share a network connection or a failure mode.
+| | |
+|---|---|
+| **AppImage** (any Linux, x86_64) | Download `SidequestMail-<version>-x86_64.AppImage`, `chmod +x` it and run it. If it won't start you need FUSE 2 (`libfuse2` on Debian/Ubuntu, `fuse2` on Arch/CachyOS) or run it with `--appimage-extract-and-run`. |
+| **Tarball** | `sidequest-mail-<version>-linux-x86_64.tar.gz`: the program, icon and `.desktop` file. |
+| **Windows** (new, untested on real machines) | `SidequestMail-<version>-setup.exe`, or the portable `SidequestMail-<version>-portable.exe` / `.zip`. See the [Windows roadmap](client/docs/WINDOWS_ROADMAP.md). |
+| **Arch / Flathub** | Hand-off packages (AUR `PKGBUILD`s and a Flatpak manifest) are ready in [`client/packaging`](client/packaging/README.md) for anyone who wants to publish them. The project itself doesn't upload to any store. |
 
----
+Releases are attached to the GitHub releases page with checksums. The app never checks for updates on its own.
 
-## Principles
+### Using it
 
-1. Local store is the source of truth. Network is a sync mechanism.
-2. The two paths are independent. `channel=email` or `channel=sidequest`. Never both.
-3. Offline compose always works. Delivery happens when the path is open.
-4. If tailcat-rs panics, the email path is unaffected. (Trait isolation — see Phase 4.)
-5. No OAuth in v1. App passwords + IMAP/SMTP credentials only.
+1. Start the app. The first time, it asks where to keep your data. It chooses nothing for you.
+2. Set a passphrase if you want one, then **Settings > Accounts > Add an account**.
+3. **Gmail:** make an app password (needs 2-Step Verification). **Proton:** install and sign in to Proton
+   Mail Bridge, and paste the *Bridge* password, not your Proton one.
+4. Flip the switch to **Online**.
 
----
+### Build from source
 
-## Phase 0 — Definitions
+```bash
+cd client
+cargo build --release -p garden_ui     # binary: client/target/release/sidequest-mail
+cargo test --workspace
+```
 
-| Term | Meaning |
-|------|---------|
-| **Local account** | Per-device profile. Display name, optional mail credentials, optional sidequest keypair. Not a cloud identity. |
-| **Mail identity** | IMAP/SMTP host, port, username. Password in OS keyring. |
-| **Sidequest identity** | tailcat-rs keypair + `tc…` address. Stored in account data dir, `0600`. |
-| **Outbox** | Local queue of pending sends. Rows reference a `messages` row + `channel`. |
-| **Conversation** | Local thread. May mix channels in the UI. Backends stay separate. |
+On Linux you need a C compiler and Perl (for the bundled SQLCipher/OpenSSL), plus the usual X11/Wayland and
+OpenGL libraries at run time. To build the distributable Linux files: `client/packaging/linux/build-binary.sh`
+then `client/packaging/linux/build-appimage.sh` (needs Docker).
 
----
+## Road map
 
-## Phase 1 — Local account + store
+Roughly in order, no dates:
 
-**Outcome:** App creates a local account, persists messages, composes offline. No network.
+1. **Real-account hardening** *(next)*: test and fix against real Gmail and Proton Bridge accounts.
+2. **Gmail browser sign-in** (OAuth, no app password).
+3. **More providers**: generic IMAP/SMTP (unlocks Fastmail, iCloud, Yahoo, Outlook with app passwords),
+   then Outlook / Microsoft 365 with OAuth. Tuta needs its own connector.
+4. **Better reading and writing**: rich HTML view in a sandbox, attachments in drafts, signatures, search across folders.
+5. **Windows polish**: tested installer and portable build, code signing if the project can afford it.
+   See the [Windows roadmap](client/docs/WINDOWS_ROADMAP.md). macOS comes after.
+6. **Packaging**: AUR and Flathub listings if someone from the community takes them on, aarch64 builds.
+7. **Sidequest messaging** *(experimental, much later)*: a direct peer-to-peer path between two people who
+   both run the app, with no mail provider. See the [messaging roadmap](client/docs/MESSAGING_ROADMAP.md).
 
-### 1.1 Account model
-- Create / switch / eject. Per-account data directory.
-- Fields: `id`, `display_name`, `created_at`, optional `avatar_path`.
-- No password for local-only use.
+## More
 
-### 1.2 SQLite schema
-
-```sql
--- One DB per local account: {data_dir}/{account_id}/mail.db
-
-CREATE TABLE messages (
-    id          INTEGER PRIMARY KEY,
-    direction   TEXT NOT NULL,       -- 'in' | 'out'
-    channel     TEXT NOT NULL,       -- 'email' | 'sidequest'
-    peer        TEXT,                -- email address or tc… address
-    subject     TEXT,
-    body_html   TEXT,
-    body_text   TEXT,
-    state       TEXT NOT NULL,       -- 'draft'|'queued'|'sending'|'sent'|'failed'|'received'
-    created_at  TEXT NOT NULL,
-    sent_at     TEXT,
-    error       TEXT,                -- last error text if state='failed'
-    meta_json   TEXT                 -- MIME headers, flags, etc.
-);
-
-CREATE TABLE outbox (
-    id              INTEGER PRIMARY KEY,
-    message_id      INTEGER NOT NULL REFERENCES messages(id),
-    channel         TEXT NOT NULL,
-    payload_json    TEXT,            -- channel-specific send data
-    attempts        INTEGER DEFAULT 0,
-    next_attempt_at TEXT,
-    state           TEXT NOT NULL    -- 'pending'|'in_flight'|'done'|'dead'
-);
-
-CREATE TABLE peers (
-    id           INTEGER PRIMARY KEY,
-    kind         TEXT NOT NULL,      -- 'email' | 'sidequest'
-    address      TEXT NOT NULL,
-    display_name TEXT,
-    meta_json    TEXT
-);
-
-CREATE TABLE sync_state (
-    mailbox       TEXT PRIMARY KEY,  -- e.g. 'INBOX', 'Sent'
-    last_uid      INTEGER DEFAULT 0,
-    last_sync_at  TEXT
-);
-
-CREATE INDEX idx_messages_channel_state ON messages(channel, state);
-CREATE INDEX idx_messages_peer ON messages(peer);
-CREATE INDEX idx_outbox_state ON outbox(state, next_attempt_at);   
-
-[ ] Offline: compose and queue both email and sidequest messages. Zero network.
-[ ] Online: email outbox flushes via SMTP. Appears in provider's Sent.
-[ ] IMAP: connect, fetch inbox, read message, close, reopen — state persists.
-[ ] Two devices: sidequest message A→B via tailcat-rs only. No SMTP.
-[ ] App restart: outbox, identities, sync_state all survive.
-[ ] Eject account: all local data for that account is gone from disk.
-[ ] Kill sidequest worker (simulate panic): email path continues to function.
-[ ] grep -r "telemetry\|analytics\|phone.home\|update.check" src/ returns nothing.
-[ ] #![forbid(unsafe_code)] present.
-[ ] No network calls to any Sidequest-owned host.
+- [Security model and its honest limits](client/docs/SECURITY.md)
+- [Vision](client/docs/VISION.md), [principles](client/docs/PRINCIPLES.md), [plan](client/docs/PLAN.md)
+- [Developer README](client/README.md) (data location, storage limits, command-line mirror)

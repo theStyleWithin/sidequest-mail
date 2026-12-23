@@ -125,8 +125,8 @@ impl GardenApp {
         if save {
             self.start_export(ctx);
         }
-        if remove {
-            if let (Some(conn), Some(e)) = (&self.conn, &self.online.eject) {
+        if remove
+            && let (Some(conn), Some(e)) = (&self.conn, &self.online.eject) {
                 match accounts::remove_account(conn, e.account_id) {
                     Ok(()) => {
                         self.online.health.remove(&e.account_id);
@@ -149,7 +149,6 @@ impl GardenApp {
                 }
                 self.reload_accounts();
             }
-        }
         if again {
             close = true;
         }

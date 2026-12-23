@@ -95,11 +95,10 @@ fn is_ad_tag(tag: &str, lower_tag: &str, name: &str) -> bool {
     if lower_tag.split_whitespace().skip(1).any(|w| w.starts_with("data-ad") || w.starts_with("data-google-query")) {
         return true;
     }
-    if name == "a" {
-        if let Some(h) = attr_value(tag, lower_tag, "href").and_then(url_host) {
+    if name == "a"
+        && let Some(h) = attr_value(tag, lower_tag, "href").and_then(url_host) {
             return host_in(&h, AD_HOSTS);
         }
-    }
     false
 }
 

@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// On Windows, run as a window app (no console box behind it).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
 mod demo;
 mod net;
@@ -6,7 +8,13 @@ mod style;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1024.0, 600.0]).with_title("Sidequest Mail"),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([1024.0, 600.0])
+            .with_title("Sidequest Mail")
+            // Matches the .desktop file, so launchers and docks group the window under the right icon.
+            .with_app_id("io.github.theStyleWithin.SidequestMail")
+            .with_icon(eframe::egui::IconData { rgba: include_bytes!("../../packaging/assets/icon-128.rgba").to_vec(), width: 128, height: 128 }),
         ..Default::default()
     };
     eframe::run_native("Sidequest Mail", options, Box::new(|_cc| {

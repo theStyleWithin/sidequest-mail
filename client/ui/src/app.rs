@@ -81,9 +81,9 @@ const UNITS: [&str; 3] = ["MB", "GB", "TB"];
 
 /// Show a stored size in the biggest unit that gives a tidy number.
 fn split_mb(mb: u64) -> (String, usize) {
-    if mb >= 1024 * 1024 && mb % (1024 * 1024) == 0 {
+    if mb >= 1024 * 1024 && mb.is_multiple_of(1024 * 1024) {
         ((mb / (1024 * 1024)).to_string(), 2)
-    } else if mb >= 1024 && mb % 1024 == 0 {
+    } else if mb >= 1024 && mb.is_multiple_of(1024) {
         ((mb / 1024).to_string(), 1)
     } else {
         (mb.to_string(), 0)
@@ -451,22 +451,20 @@ impl GardenApp {
                 if let (Some(i), None) = (self.msg, &self.conn) {
                     // Demo only: with a real mailbox this needs server write support, which does not exist yet.
                     let acct = &mut self.accounts[self.acct];
-                    if let Some(arch) = acct.folders.iter().position(|f| f.name == "Archive") {
-                        if arch != self.folder {
+                    if let Some(arch) = acct.folders.iter().position(|f| f.name == "Archive")
+                        && arch != self.folder {
                             let m = acct.folders[self.folder].messages.remove(i);
                             acct.folders[arch].messages.push(m);
                             self.msg = None;
                         }
-                    }
                 }
             }
             Action::Hide(id) => {
-                if let Some(conn) = &self.conn {
-                    if self.accounts.len() >= 2 && garden_core::accounts::set_hidden(conn, id, true).is_ok() {
+                if let Some(conn) = &self.conn
+                    && self.accounts.len() >= 2 && garden_core::accounts::set_hidden(conn, id, true).is_ok() {
                         self.online.health.remove(&id);
                         self.reload_accounts();
                     }
-                }
             }
             Action::EditDraft => {
                 if let Some(m) = self.msg.and_then(|i| self.accounts[self.acct].folders[self.folder].messages.get(i)).filter(|m| m.draft) {
@@ -631,14 +629,13 @@ impl GardenApp {
                 });
             });
         });
-        if let Some(target) = go_to {
-            if let Some(ch) = self.chooser.as_mut() {
+        if let Some(target) = go_to
+            && let Some(ch) = self.chooser.as_mut() {
                 ch.browse = target;
                 ch.error = None;
             }
-        }
-        if let Some(name) = make {
-            if let Some(ch) = self.chooser.as_mut() {
+        if let Some(name) = make
+            && let Some(ch) = self.chooser.as_mut() {
                 let name = name.trim().to_string();
                 let bad = name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']);
                 match (&ch.browse, bad) {
@@ -653,14 +650,11 @@ impl GardenApp {
                     _ => ch.error = Some("Use a plain folder name, without slashes.".into()),
                 }
             }
-        }
-        if let Some(dir) = pick {
-            if let Err(e) = self.choose_folder(dir) {
-                if let Some(ch) = self.chooser.as_mut() {
+        if let Some(dir) = pick
+            && let Err(e) = self.choose_folder(dir)
+                && let Some(ch) = self.chooser.as_mut() {
                     ch.error = Some(e);
                 }
-            }
-        }
     }
 
     fn welcome_screen(&mut self, ctx: &egui::Context, p: &Palette, f: &dyn Fn(f32) -> FontId) {
@@ -732,11 +726,10 @@ impl GardenApp {
             self.settings_open = true;
         }
         if guest {
-            if let Err(e) = self.open_guest() {
-                if let Some(w) = self.welcome.as_mut() {
+            if let Err(e) = self.open_guest()
+                && let Some(w) = self.welcome.as_mut() {
                     w.error = Some(e);
                 }
-            }
         } else if open || create {
             let (name, mut pass, mut pass2) = match self.welcome.as_mut() {
                 Some(w) => (w.name.clone(), std::mem::take(&mut w.pass), std::mem::take(&mut w.pass2)),
@@ -762,14 +755,13 @@ impl GardenApp {
         let mut storage_changed = false;
         let mut show_another = false;
         let real_mailbox = self.conn.is_some() && !self.guest;
-        if real_mailbox {
-            if let Some(d) = self.db_path.as_deref().and_then(Path::parent).map(Path::to_path_buf) {
+        if real_mailbox
+            && let Some(d) = self.db_path.as_deref().and_then(Path::parent).map(Path::to_path_buf) {
                 if self.storage.cache.as_ref().is_none_or(|c| c.0.elapsed().as_secs() >= 3) {
                     self.storage.cache = Some((std::time::Instant::now(), limits::usage(&d), limits::free_space(&d)));
                 }
                 ctx.request_repaint_after(std::time::Duration::from_secs(3));
             }
-        }
         let protection = if self.conn.is_some() && !self.guest { self.db_path.as_deref().and_then(store::protection_of) } else { None };
         egui::Window::new("Settings").anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(480.0).show(ctx, |ui| {
           egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 120.0).max(240.0)).show(ui, |ui| {
@@ -839,13 +831,12 @@ impl GardenApp {
             ui.add(egui::TextEdit::multiline(&mut self.q_text).desired_rows(2).desired_width(f32::INFINITY).hint_text("Type a quote of your own"));
             ui.add(egui::TextEdit::singleline(&mut self.q_by).desired_width(f32::INFINITY).hint_text("Who said it (optional)"));
             ui.horizontal(|ui| {
-                if ui.button("Add quote").clicked() {
-                    if self.prefs.quotes.add_custom(&self.q_text, &self.q_by) {
+                if ui.button("Add quote").clicked()
+                    && self.prefs.quotes.add_custom(&self.q_text, &self.q_by) {
                         self.q_text.clear();
                         self.q_by.clear();
                         quotes_changed = true;
                     }
-                }
                 show_another = ui.button("Show another now").clicked();
             });
             let mut remove = None;
@@ -1000,12 +991,11 @@ impl GardenApp {
         if !open {
             self.settings_open = false;
         }
-        if forget {
-            if let Some((exe, user)) = self.choice_ctx.clone() {
+        if forget
+            && let Some((exe, user)) = self.choice_ctx.clone() {
                 paths::forget_choice(exe.as_deref(), user.as_deref());
                 self.forget_msg = Some("Done. You'll be asked next time you start. Your mail was not touched.".into());
             }
-        }
         if storage_changed {
             self.storage.cache = None;
             quotes_changed = true;
@@ -1345,7 +1335,7 @@ impl GardenApp {
                     if m.unread {
                         ui.painter().circle_filled(Pos2::new(rect.left() + PAD + 3.0, rect.top() + 20.0), 4.0, p.unread);
                     }
-                    let name_font = if m.unread { f(14.0) } else { f(14.0) };
+                    let name_font = f(14.0);
                     let row_bg = if sel { p.selected } else { p.bg };
                     let name_color = if m.unread { style::readable(p.unread, row_bg, p.text) } else { p.text };
                     text_right(ui, Pos2::new(rect.right() - PAD, rect.top() + 12.0), &m.short_date, f(12.0), p.weak);
@@ -1409,8 +1399,8 @@ impl GardenApp {
                     } else if !m.via_peer { format!("Travelled via your provider ({})", acct.label) } else { "Travelled directly from a peer, no provider".to_string() };
                     ui.add(egui::Label::new(egui::RichText::new(how).size(12.0).color(p.accent)).truncate());
                     ui.add_space(PAD / 2.0);
-                    if let (Some(v), false) = (&m.verdict, m.draft) {
-                        if let Some((_, color)) = online::risk_tag(v.level) {
+                    if let (Some(v), false) = (&m.verdict, m.draft)
+                        && let Some((_, color)) = online::risk_tag(v.level) {
                             let fill = p.bg.lerp_to_gamma(color, 0.16);
                             Frame::none().fill(fill).stroke(egui::Stroke::new(1.0_f32, color)).rounding(6.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
                                 ui.set_width(ui.available_width().min(680.0) - 22.0);
@@ -1424,7 +1414,6 @@ impl GardenApp {
                             });
                             ui.add_space(PAD / 2.0);
                         }
-                    }
                     if !m.draft && !self.prefs.keep_ads && (!m.removed.is_empty() || m.show_original) {
                         ui.horizontal(|ui| {
                             let text = if m.show_original { "Showing the message as it arrived".to_string() } else { format!("{} from this message", m.removed.summary()) };
@@ -1967,6 +1956,82 @@ mod tests {
         app.last_activity = std::time::Instant::now() - std::time::Duration::from_secs(5 * 3600);
         frame(&mut app);
         assert!(app.conn.is_some());
+    }
+
+    /// Hammer the window with random user actions and outside changes (accounts removed or hidden
+    /// underneath it, mail arriving, drafts deleted) and draw a frame after every step. Nothing may panic.
+    #[test]
+    fn random_actions_and_outside_changes_never_panic() {
+        let path = temp_path("chaos");
+        let mut app = GardenApp::locked(path);
+        app.create_mailbox("", "", "").unwrap();
+        for i in 1..=3 {
+            let conn = app.conn.as_ref().unwrap();
+            conn.execute("INSERT INTO accounts(label,address,provider,imap_host,smtp_host,kind) VALUES (?1,?2,'Proton','h','h','proton')", [format!("acct{i}"), format!("a{i}@proton.me")]).unwrap();
+            conn.execute("INSERT INTO folders(account_id,name) VALUES (?1,'INBOX'),(?1,'Sent')", [i]).unwrap();
+            for f in 0..2 {
+                for m in 0..4 {
+                    let raw = format!("From: Grace <g@example.org>\r\nSubject: m{i}{f}{m}\r\n\r\nbody {m}\r\n");
+                    conn.execute("INSERT INTO messages(folder_id,uid,subject,from_addr,seen,preview,raw_mime) VALUES ((SELECT id FROM folders WHERE account_id=?1 AND name=?2),?3,'s','g@example.org',0,'p',?4)", garden_core::rusqlite::params![i, if f == 0 { "INBOX" } else { "Sent" }, m, raw.as_bytes()]).unwrap();
+                }
+            }
+            garden_core::accounts::save_draft(conn, None, i, "x@example.org", "draft", "text", 1).unwrap();
+        }
+        app.reload_accounts();
+        let mut seed = 0x2545F4914F6CDD1Du64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        for step in 0..400 {
+            let n_acc = app.accounts.len().max(1);
+            match next(10) {
+                0 | 1 => {
+                    app.acct = next(n_acc).min(app.accounts.len().saturating_sub(1));
+                    app.folder = 0;
+                    app.msg = None;
+                }
+                2 => {
+                    if let Some(a) = app.accounts.get(app.acct) {
+                        app.folder = next(a.folders.len());
+                        app.msg = None;
+                    }
+                }
+                3 | 4 => {
+                    if let Some(f) = app.accounts.get(app.acct).and_then(|a| a.folders.get(app.folder)) {
+                        if !f.messages.is_empty() {
+                            let i = next(f.messages.len());
+                            app.apply(Action::Select(i));
+                        }
+                    }
+                }
+                5 => app.apply(Action::ToggleOriginal),
+                6 => app.apply(Action::DeleteDraft),
+                7 => {
+                    // Outside change: an account is removed or hidden while the window is open.
+                    let id = next(3) as i64 + 1;
+                    let conn = app.conn.as_ref().unwrap();
+                    if next(2) == 0 {
+                        let _ = garden_core::accounts::set_hidden(conn, id, next(2) == 0);
+                    } else {
+                        let _ = garden_core::accounts::remove_account(conn, id);
+                    }
+                    app.reload_accounts();
+                }
+                8 => {
+                    // Outside change: mail arrives or disappears.
+                    let conn = app.conn.as_ref().unwrap();
+                    let _ = conn.execute("DELETE FROM messages WHERE id IN (SELECT id FROM messages ORDER BY RANDOM() LIMIT 2)", []);
+                    app.reload_accounts();
+                }
+                _ => app.reload_accounts(),
+            }
+            let drew = frame(&mut app);
+            assert!(drew > 0, "step {step} drew nothing");
+            assert!(app.acct < app.accounts.len().max(1), "step {step}: account index out of range");
+        }
     }
 
     #[test]

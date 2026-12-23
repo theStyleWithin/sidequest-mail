@@ -185,7 +185,7 @@ fn lookalike(host: &str, brand: &Brand) -> Option<Lookalike> {
             }
             let wsk = skeleton(w);
             let parts: Vec<String> = label.split('-').map(skeleton).collect();
-            if parts.len() > 1 && parts.iter().any(|p| *p == wsk) {
+            if parts.len() > 1 && parts.contains(&wsk) {
                 return Some(Lookalike::NameOnOtherDomain);
             }
             let l = skeleton(&label);
@@ -316,7 +316,7 @@ fn collect_links(plain: &[String], html: &[String]) -> Vec<Link> {
     for text in plain.iter().chain(html.iter()) {
         let mut rest = text.as_str();
         while let Some(i) = rest.find("://") {
-            let start = rest[..i].rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |p| p + 1);
+            let start = rest[..i].char_indices().rev().find(|(_, c)| !c.is_ascii_alphabetic()).map_or(0, |(p, c)| p + c.len_utf8());
             let tail = &rest[start..];
             let end = tail.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']')).unwrap_or(tail.len());
             if let Some((host, userinfo)) = parse_url(&tail[..end]) {
@@ -444,11 +444,10 @@ fn name_has_word(words: &[String], brand_word: &str) -> bool {
             }
         }
         let one = &sks[i];
-        if let Some(rest) = one.strip_prefix(&wsk).or_else(|| one.strip_suffix(&wsk)) {
-            if SCAM_WORDS.iter().any(|w| skeleton(w) == rest) {
+        if let Some(rest) = one.strip_prefix(&wsk).or_else(|| one.strip_suffix(&wsk))
+            && SCAM_WORDS.iter().any(|w| skeleton(w) == rest) {
                 return true;
             }
-        }
     }
     false
 }
@@ -499,12 +498,11 @@ pub fn check(raw: &[u8]) -> Verdict {
         }
     }
     let by_domain = brand_for_domain(&domain);
-    if claimed.is_none() {
-        if let Some(b) = by_domain {
+    if claimed.is_none()
+        && let Some(b) = by_domain {
             claimed = Some(b);
             claim_source = "domain";
         }
-    }
     if claimed.is_none() {
         for br in BRANDS {
             if lookalike(&domain, br).is_some() {
@@ -517,8 +515,8 @@ pub fn check(raw: &[u8]) -> Verdict {
 
     // 1. Name versus address.
     let domain_is_legit = claimed.is_some_and(|b| is_legit(&domain, b));
-    if let Some(b) = claimed {
-        if !domain_is_legit {
+    if let Some(b) = claimed
+        && !domain_is_legit {
             match lookalike(&domain, b) {
                 Some(Lookalike::Homoglyph) => f.critical(6, format!("The sender's domain ({domain}) uses look-alike characters to imitate {}.", b.name)),
                 Some(Lookalike::Typo) => f.critical(5, format!("The sender's domain ({domain}) is one letter off from {}'s real domain.", b.name)),
@@ -530,7 +528,6 @@ pub fn check(raw: &[u8]) -> Verdict {
                 None => {}
             }
         }
-    }
     if display.contains('@') {
         let shown = display.split(|c: char| c.is_whitespace() || c == '<' || c == '>').find(|w| w.contains('@')).unwrap_or("");
         if !shown.is_empty() && !shown.eq_ignore_ascii_case(&addr) {
@@ -540,7 +537,7 @@ pub fn check(raw: &[u8]) -> Verdict {
     if is_punycode(&domain) || has_non_ascii(&domain) {
         f.add(3, format!("The sender's domain ({domain}) contains look-alike or foreign characters."));
     }
-    if has_non_ascii(&addr.split('@').next().unwrap_or("")) {
+    if has_non_ascii(addr.split('@').next().unwrap_or("")) {
         f.add(1, "The sender's address uses unusual characters.");
     }
 
@@ -561,8 +558,8 @@ pub fn check(raw: &[u8]) -> Verdict {
     let dkim_pass_aligned = auth.dkim.as_deref() == Some("pass") && auth.dkim_d.as_deref().is_some_and(|d| registrable(d) == from_reg);
 
     // 3. Where replies go.
-    if let Some(rt) = mail.headers.get_first_value("Reply-To").and_then(|v| mailparse::addrparse(&v).ok()).and_then(|l| l.first().cloned()) {
-        if let MailAddr::Single(s) = rt {
+    if let Some(rt) = mail.headers.get_first_value("Reply-To").and_then(|v| mailparse::addrparse(&v).ok()).and_then(|l| l.first().cloned())
+        && let MailAddr::Single(s) = rt {
             let rd = s.addr.rsplit_once('@').map(|(_, d)| d.to_lowercase()).unwrap_or_default();
             if !rd.is_empty() && registrable(&rd) != from_reg {
                 let free = FREEMAIL.contains(&registrable(&rd).as_str());
@@ -575,7 +572,6 @@ pub fn check(raw: &[u8]) -> Verdict {
                 }
             }
         }
-    }
 
     // 4. Links.
     let links = collect_links(&plain, &html);
@@ -594,14 +590,12 @@ pub fn check(raw: &[u8]) -> Verdict {
         } else if is_punycode(&l.host) || has_non_ascii(&l.host) {
             f.add(3, format!("A link goes to {}, which uses look-alike characters.", l.host));
         }
-        if let Some(shown) = &l.shown_host {
-            if let Some(sb) = brand_for_domain(shown) {
-                if !is_legit(&l.host, sb) {
+        if let Some(shown) = &l.shown_host
+            && let Some(sb) = brand_for_domain(shown)
+                && !is_legit(&l.host, sb) {
                     f.critical(6, format!("A link says it goes to {shown} but really goes to {}.", l.host));
                     continue;
                 }
-            }
-        }
         for br in BRANDS {
             if is_legit(&l.host, br) {
                 continue;
@@ -620,12 +614,11 @@ pub fn check(raw: &[u8]) -> Verdict {
         }
         if SHORTENERS.contains(&reg.as_str()) {
             link_points += if claimed.is_some() && !domain_is_legit { 2 } else { 1 };
-        } else if let Some(b) = claimed {
-            if !domain_is_legit && brand_for_domain(&l.host).is_none() && !NEUTRAL.contains(&reg.as_str()) && (claim_source == "name" || claim_source == "lookalike") && reg != from_reg {
+        } else if let Some(b) = claimed
+            && !domain_is_legit && brand_for_domain(&l.host).is_none() && !NEUTRAL.contains(&reg.as_str()) && (claim_source == "name" || claim_source == "lookalike") && reg != from_reg {
                 link_points += 1;
                 let _ = b;
             }
-        }
     }
     if link_points > 0 {
         let b = claimed.map_or("the company it claims", |b| b.name);
@@ -721,8 +714,8 @@ pub fn backfill(conn: &rusqlite::Connection, batch: usize) -> rusqlite::Result<u
     }
     let rows: Vec<(i64, Vec<u8>)> = {
         let mut st = conn.prepare("SELECT id, raw_mime FROM messages WHERE risk < 0 ORDER BY id DESC LIMIT ?1")?;
-        let r = st.query_map([batch as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        r
+        
+        st.query_map([batch as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
     };
     for (id, raw) in &rows {
         conn.execute("UPDATE messages SET risk = ?1 WHERE id = ?2", rusqlite::params![check(raw).level.code(), id])?;
@@ -859,5 +852,52 @@ mod tests {
         assert!(has_phone("call 1-800-555-0100 now") && !has_phone("order 12345 ships soon"));
         assert_eq!(parse_url("https://user:pw@Example.COM:8080/a?b").unwrap(), ("example.com".to_string(), true));
         assert_eq!(Level::from_code(Level::Scam.code()), Level::Scam);
+    }
+}
+
+#[cfg(test)]
+mod robustness {
+    /// Damaged and hostile messages must never panic or hang any of the readers.
+    #[test]
+    fn mutated_messages_never_panic_or_hang() {
+        let seeds: [&[u8]; 4] = [
+            b"Authentication-Results: mx; dmarc=pass header.from=paypal.com\r\nFrom: \"PayPal\" <a@paypal.com>\r\nTo: b@c.d\r\nSubject: =?UTF-8?B?SGk=?=\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nhello https://x.example/a?utm_source=1\r\n--B\r\nContent-Type: text/html\r\n\r\n<div class=\"ad\"><a href=\"https://paypal.com@evil.example/x\">https://paypal.com</a></div><iframe src=x>\r\n--B--\r\n",
+            b"From: a@b.c\r\nContent-Type: text/html; charset=utf-7\r\n\r\n<<<div class=ad><div class=ad><a href=\"\r\n",
+            b"Content-Type: multipart/mixed; boundary=\"\"\r\n\r\n--\r\n--",
+            "From: =?utf-8?q?=E2=80=AEevil?= <x@xn--pypal-4ve.com>\r\nSubject: \u{202e}gnp.exe\r\n\r\nbody\u{2066}".as_bytes(),
+        ];
+        let mut seed = 0x9E3779B97F4A7C15u64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..1200 {
+            let mut m = seeds[next(seeds.len())].to_vec();
+            for _ in 0..next(8) {
+                match next(4) {
+                    0 if !m.is_empty() => {
+                        let i = next(m.len());
+                        m[i] = next(256) as u8;
+                    }
+                    1 if !m.is_empty() => {
+                        let i = next(m.len());
+                        m.remove(i);
+                    }
+                    2 => {
+                        let i = next(m.len() + 1);
+                        m.insert(i, next(256) as u8);
+                    }
+                    _ => m.truncate(next(m.len() + 1)),
+                }
+            }
+            let _ = super::check(&m);
+            let _ = crate::text::body_text_with(&m, true);
+            let _ = crate::text::body_text_with(&m, false);
+            let _ = crate::mirror::headers(&m);
+        }
+        assert!(started.elapsed().as_secs() < 60, "too slow: {:?}", started.elapsed());
     }
 }

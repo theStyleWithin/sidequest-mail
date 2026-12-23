@@ -1,0 +1,12 @@
+# Builds the Linux binary against an old glibc (2.27), so the same file runs on Debian 10+, Ubuntu 18.04+,
+# RHEL/Alma/Rocky 8+, Fedora, openSUSE, Arch / CachyOS and anything newer. Everything else
+# (OpenSSL, SQLCipher) is compiled in statically; the window/GL libraries are loaded from the
+# user's own system at run time, so graphics drivers always match their hardware.
+FROM ubuntu:18.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential perl curl ca-certificates git make \
+    && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init \
+    && chmod +x /tmp/rustup-init && /tmp/rustup-init -y --profile minimal --default-toolchain stable && rm /tmp/rustup-init
+WORKDIR /src

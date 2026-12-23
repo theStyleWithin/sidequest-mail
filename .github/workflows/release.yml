@@ -1,0 +1,83 @@
+# Builds the installable packages when a version tag (v0.1.0, ...) is pushed, and attaches them to a
+# DRAFT GitHub release for the maintainer to review and publish. Nothing is uploaded anywhere else.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+defaults:
+  run:
+    working-directory: client
+jobs:
+  linux:
+    name: Linux (AppImage + tarball)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the binary against an old glibc (runs on Debian 10+, Ubuntu 18.04+, RHEL 8+, Fedora, Arch/CachyOS)
+        run: packaging/linux/build-binary.sh
+      - name: Pack the AppImage and tarball
+        run: packaging/linux/build-appimage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            client/dist/SidequestMail-*.AppImage
+            client/dist/sidequest-mail-*.tar.gz
+            client/dist/SHA256SUMS-linux
+
+  windows:
+    name: Windows (installer + portable)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: client
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release --locked -p garden_ui
+      - name: Installer (Inno Setup)
+        run: |
+          choco install innosetup -y --no-progress
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$VERSION" packaging/windows/sidequest-mail.iss
+      - name: Portable build
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p dist/portable
+          # A program with "portable" in its name keeps all its data in a folder beside it.
+          cp target/release/sidequest-mail.exe dist/portable/SidequestMail-portable.exe
+          cp ../LICENSE dist/portable/LICENSE
+          printf 'Run SidequestMail-portable.exe. Everything (mailbox, settings) is kept in the\r\nsidequest-data folder next to it, so you can carry it on a USB stick.\r\nDelete the folder to remove all traces.\r\n' > dist/portable/README.txt
+          (cd dist && powershell -Command "Compress-Archive -Force -Path portable/* -DestinationPath SidequestMail-$VERSION-windows-portable.zip")
+          cp dist/portable/SidequestMail-portable.exe dist/SidequestMail-$VERSION-portable.exe
+          (cd dist && sha256sum SidequestMail-*-setup.exe SidequestMail-*-portable.exe SidequestMail-*-windows-portable.zip > SHA256SUMS-windows)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            client/dist/SidequestMail-*-setup.exe
+            client/dist/SidequestMail-*-portable.exe
+            client/dist/SidequestMail-*-windows-portable.zip
+            client/dist/SHA256SUMS-windows
+
+  publish:
+    name: Draft release
+    needs: [linux, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" out/* --repo "${{ github.repository }}" --draft --title "Sidequest Mail ${{ github.ref_name }}" \
+            --notes "Linux: AppImage (chmod +x, run) or tarball. Windows: setup exe or portable exe/zip. Checksums are attached. The Windows builds are new and untested on real machines: please report problems."

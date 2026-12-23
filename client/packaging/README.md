@@ -1,0 +1,46 @@
+# Packaging
+
+Everything needed to build and hand off Sidequest Mail packages. **Nothing here is uploaded anywhere by the
+project.** The AUR and Flathub files are ready for anyone in the community who wants to publish them.
+
+| Folder | What | Status |
+|---|---|---|
+| `linux/` | Old-glibc build container, AppImage + tarball builder, `.desktop` file, AppStream metainfo | Built and run here; AppImage launches, binary loads on Debian 10/12, Fedora, Arch, AlmaLinux 8 |
+| `windows/` | Inno Setup script (setup exe); portable build is made by CI | Compiles (cross-check); **never run on Windows** |
+| `aur/` | `sidequest-mail` (from source) and `sidequest-mail-bin` PKGBUILDs | Bash-syntax checked only; **never run through makepkg** |
+| `flatpak/` | Flathub manifest, `cargo-sources.json` (generated from Cargo.lock) | **Never built with flatpak-builder** |
+| `assets/` | Icon (SVG, PNGs, ICO) drawn by `make-icon.py` | Done |
+
+## Build the Linux files
+
+```bash
+cd client
+packaging/linux/build-binary.sh     # needs Docker; builds against glibc 2.27
+packaging/linux/build-appimage.sh   # writes dist/*.AppImage, dist/*.tar.gz, dist/SHA256SUMS-linux
+```
+
+Windows files are built by the `release` workflow when a `v*` tag is pushed. It creates a **draft** GitHub
+release with everything attached; the maintainer reviews and publishes it.
+
+## Handing off to the AUR
+
+1. Publish a GitHub release `v<version>` (the AppImage workflow also produces the tarball the `-bin` package uses).
+2. In `aur/sidequest-mail` and `aur/sidequest-mail-bin`: run `updpkgsums`, test with `makepkg -si`, then
+   `makepkg --printsrcinfo > .SRCINFO`, and push both files to the AUR git repo for that package name.
+3. The licence is the project's own (REE 2.0), so it is declared `custom:REE-2.0` and installed to
+   `/usr/share/licenses`.
+
+## Handing off to Flathub
+
+1. Make sure the tag in `flatpak/io.github.theStyleWithin.SidequestMail.yml` exists; regenerate `cargo-sources.json`
+   with `python3 flatpak-cargo-generator.py ../../Cargo.lock -o cargo-sources.json` if `Cargo.lock` changed.
+2. Test: `flatpak-builder --user --install --force-clean build-dir io.github.theStyleWithin.SidequestMail.yml`.
+3. Submit to <https://github.com/flathub/flathub> following their app-submission guide.
+4. **Heads up:** the REE licence is not on the SPDX/OSI list. Flathub reviewers may ask about it, and the
+   metainfo declares it as `LicenseRef-REE-2.0`. The sandbox gives the app network access only, no file access.
+
+## Linux notes
+
+- AppImages need FUSE 2 (`libfuse2` / `fuse2`). Without it: `./SidequestMail-*.AppImage --appimage-extract-and-run`.
+- The program loads X11/Wayland/OpenGL from your system at run time (so it matches your graphics driver).
+- Portable mode: put an empty `portable.txt` beside the program (or beside the `.AppImage`).

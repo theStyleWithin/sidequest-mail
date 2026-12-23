@@ -235,6 +235,9 @@ pub fn check_login(cfg: &Config) -> Result<(), ImapError> {
     Ok(())
 }
 
+/// Messages larger than this are skipped (left on the server) instead of downloaded.
+pub const MAX_MESSAGE_BYTES: u32 = 100 * 1024 * 1024;
+
 fn uid_set(uids: &[u32]) -> String {
     uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
@@ -270,8 +273,16 @@ impl<T: Read + Write> MailSource for ImapSource<T> {
             return Ok(vec![]);
         }
         self.session.examine(folder)?;
+        // Ask for sizes first, so a hostile or broken server can't make us pull gigabytes into memory.
+        // No real mailbox message is anywhere near this (Gmail's own limit is 50 MB).
+        let sizes = self.session.uid_fetch(uid_set(uids), "(UID RFC822.SIZE)")?;
+        let too_big: std::collections::HashSet<u32> = sizes.iter().filter(|f| f.size.is_some_and(|n| n > MAX_MESSAGE_BYTES)).filter_map(|f| f.uid).collect();
+        let wanted: Vec<u32> = uids.iter().copied().filter(|u| !too_big.contains(u)).collect();
+        if wanted.is_empty() {
+            return Ok(vec![]);
+        }
         // BODY.PEEK[] fetches the whole raw message without marking it read.
-        let fetched = self.session.uid_fetch(uid_set(uids), "(UID FLAGS BODY.PEEK[])")?;
+        let fetched = self.session.uid_fetch(uid_set(&wanted), "(UID FLAGS BODY.PEEK[])")?;
         Ok(fetched
             .iter()
             .filter_map(|f| {

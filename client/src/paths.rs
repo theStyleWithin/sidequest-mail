@@ -110,9 +110,31 @@ pub fn ensure(loc: &Location) -> io::Result<()> {
     Ok(())
 }
 
+/// The program's own file. For an AppImage that is the `.AppImage` file itself (the `APPIMAGE`
+/// variable), not the temporary folder it unpacks into, so portable mode works from a USB stick.
+fn program_file() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()).and_then(|e| e.canonicalize().ok())
+}
+
+/// A program file named like `SidequestMail-portable.exe` runs in portable mode by itself: its data
+/// lives in a `sidequest-data` folder beside it, with nothing written anywhere else on the computer.
+pub fn portable_by_name(exe: &Path) -> bool {
+    exe.file_stem().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().contains("portable"))
+}
+
+/// For a portable-named program, make sure its data folder exists so portable mode is recognised.
+fn prepare_portable(exe: Option<&Path>) {
+    if let Some(exe) = exe.filter(|e| portable_by_name(e)) {
+        if let Some(dir) = exe.parent() {
+            let _ = fs::create_dir_all(dir.join(PORTABLE_DIR));
+        }
+    }
+}
+
 /// The real thing: the folder of the running program and the real environment.
 pub fn locate_here() -> Option<Location> {
-    let exe = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok());
+    let exe = program_file();
+    prepare_portable(exe.as_deref());
     locate(exe.as_deref().and_then(Path::parent), &|k| std::env::var_os(k))
 }
 
@@ -358,19 +380,32 @@ pub fn start(exe_dir: Option<&Path>, env: &dyn Fn(&str) -> Option<OsString>, dri
 
 /// The program's folder and this computer's choice file (for forgetting a choice later).
 pub fn context_here() -> (Option<PathBuf>, Option<PathBuf>) {
-    let exe = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok());
+    let exe = program_file();
     (exe.as_deref().and_then(Path::parent).map(Path::to_path_buf), user_config_file(&|k| std::env::var_os(k)))
 }
 
 /// The real thing, with the real program folder, environment and drives.
 pub fn start_here() -> Start {
-    let exe = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok());
+    let exe = program_file();
+    prepare_portable(exe.as_deref());
     start(exe.as_deref().and_then(Path::parent), &|k| std::env::var_os(k), drives())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_named_portable_runs_in_portable_mode() {
+        assert!(portable_by_name(Path::new("C:/Games/SidequestMail-portable.exe")));
+        assert!(portable_by_name(Path::new("/media/usb/sidequest-mail-Portable")));
+        assert!(!portable_by_name(Path::new("/usr/bin/sidequest-mail")));
+        let dir = std::env::temp_dir().join(format!("sq-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        prepare_portable(Some(&dir.join("SidequestMail-portable.exe")));
+        assert!(matches!(locate(Some(&dir), &|_| None), Some(Location::Portable(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("garden-paths-{}-{name}", std::process::id()));

@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn eject_then_import_brings_everything_back_without_the_sign_in() {
         let dir = tmp("roundtrip");
-        let mut a = store::open_in_memory().unwrap();
+        let a = store::open_in_memory().unwrap();
         let id = seeded(&a);
         let file = dir.join(file_name("ada@example.org", "2026-12-23"));
         let s = export_account(&a, id, &file, None, 100).unwrap();

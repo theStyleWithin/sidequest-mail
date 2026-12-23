@@ -1,11 +1,10 @@
-# Open Garden (sandbox)
+# Sidequest Mail: developer README
 
-An empty starting point for a new open-garden software project.
-Open garden = the opposite of a walled garden: open formats, no lock-in,
-user-owned data, interoperable by default.
+The Rust workspace behind Sidequest Mail. For what the app is, how to install it and the road map,
+see the [main README](../README.md).
 
-> Status: early. Rust core with a SQLite store and swappable themes; no IMAP yet.
-> Build and test: `cargo test`.
+> Status: version 0.1. Build and test: `cargo test --workspace`. Release builds and packages:
+> see [packaging/README.md](packaging/README.md).
 
 ## Layout
 
@@ -15,13 +14,12 @@ user-owned data, interoperable by default.
 - `smtp/`  – SMTP sending (Gmail, Proton Mail Bridge); sends exactly what the strict composer built
 - `ui/`    – desktop UI (egui): accounts, folders, message list, reader, compose, theme switcher
 - `themes/` – swappable TOML themes
+- `packaging/` – AppImage, Windows installer, AUR and Flatpak files
 - `tests/` – tests
 
-## Next steps
+## License
 
-1. Decide what the project actually is and fill in `docs/VISION.md`.
-2. Pick a stack and add build/test commands here.
-3. License: [REE Open Source License 2.0](../LICENSE) (the dependencies keep their own licenses).
+[REE Open Source License 2.0](../LICENSE). The dependencies keep their own licenses.
 
 ## Where your data lives
 

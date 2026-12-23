@@ -153,12 +153,11 @@ pub fn sync_folder_limited<S: MailSource>(conn: &mut Connection, account_id: i64
     'batches: for chunk in missing.chunks(BATCH) {
         // What is on disk now; each message adds to `pending` until the batch is committed.
         let base = limits.map(|l| l.usage()).unwrap_or(0);
-        if let Some(l) = limits {
-            if let Err(b) = l.check(base, 0, 4096) {
+        if let Some(l) = limits
+            && let Err(b) = l.check(base, 0, 4096) {
                 report.blocked = Some(b); // stop before downloading a batch that would be thrown away
                 break 'batches;
             }
-        }
         let mut fetched = src.fetch(name, chunk).map_err(MirrorError::Source)?;
         if limits.is_some() {
             fetched.sort_by(|a, b| b.uid.cmp(&a.uid)); // newest first inside the batch too
@@ -169,12 +168,11 @@ pub fn sync_folder_limited<S: MailSource>(conn: &mut Connection, account_id: i64
             let (subject, from, ts) = headers(&m.raw);
             let preview = crate::text::preview(&crate::text::body_text_with(&m.raw, true).0);
             let size = (m.raw.len() + preview.len() + 256) as u64 * 11 / 10; // a little for page overhead
-            if let Some(l) = limits {
-                if let Err(b) = l.check(base, pending, size) {
+            if let Some(l) = limits
+                && let Err(b) = l.check(base, pending, size) {
                     report.blocked = Some(b);
                     break;
                 }
-            }
             pending += size;
             tx.execute(
                 "INSERT OR REPLACE INTO messages(folder_id, uid, subject, from_addr, date_ts, seen, preview, raw_mime, via)
@@ -334,7 +332,7 @@ mod tests {
 
     fn big_msg(n: usize) -> Vec<u8> {
         let mut m = format!("Subject: big {n}\r\nFrom: a@example.org\r\nDate: Tue, 17 Nov 2026 06:00:00 +0000\r\n\r\n").into_bytes();
-        m.extend(std::iter::repeat(b'x').take(100_000));
+        m.extend(std::iter::repeat_n(b'x', 100_000));
         m
     }
 

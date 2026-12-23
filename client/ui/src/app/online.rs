@@ -191,8 +191,8 @@ impl GardenApp {
             Some(c) if !self.accounts.is_empty() => c.from = c.from.min(self.accounts.len() - 1),
             _ => self.compose = None,
         }
-        if let Some((id, folder, msg)) = keep {
-            if let Some(ai) = self.accounts.iter().position(|a| a.id == id) {
+        if let Some((id, folder, msg)) = keep
+            && let Some(ai) = self.accounts.iter().position(|a| a.id == id) {
                 self.acct = ai;
                 let fi = folder.and_then(|n| self.accounts[ai].folders.iter().position(|f| f.name == n));
                 self.folder = fi.unwrap_or(0);
@@ -209,7 +209,6 @@ impl GardenApp {
                 }
                 return;
             }
-        }
         self.acct = self.accounts.iter().position(|a| !a.folders.is_empty()).unwrap_or(0);
         self.folder = 0;
         self.msg = None;
@@ -415,6 +414,8 @@ impl GardenApp {
                 }
                 Event::Synced { account_id, result } => {
                     changed = true;
+                    self.risk_waiting = None; // new mail may have arrived: check it
+                    
                     match result {
                         Ok(s) => {
                             self.online.health.insert(account_id, Health::Fine { at: now() });
@@ -458,6 +459,7 @@ impl GardenApp {
                     }
                 }
                 Event::Imported { result } => {
+                    self.risk_waiting = None;
                     let mut sign_in: Option<i64> = None;
                     if let Some(add) = self.online.add.as_mut() {
                         add.importing = false;
@@ -728,8 +730,8 @@ impl GardenApp {
         if go_online {
             self.go_online(ctx);
         }
-        if test {
-            if let Some((kind, address, username, secret)) = add.values() {
+        if test
+            && let Some((kind, address, username, secret)) = add.values() {
                 if !compose::valid_address(&address) {
                     add.error = Some("That does not look like an email address.".into());
                 } else {
@@ -746,7 +748,6 @@ impl GardenApp {
                     });
                 }
             }
-        }
         let mut keep = open;
         if import {
             self.online.add = Some(add);
@@ -861,12 +862,11 @@ impl GardenApp {
         if let Some(id) = sign_in {
             self.open_sign_in(id);
         }
-        if let (Some(id), Some(conn)) = (hide, &self.conn) {
-            if accounts::set_hidden(conn, id, true).is_ok() {
+        if let (Some(id), Some(conn)) = (hide, &self.conn)
+            && accounts::set_hidden(conn, id, true).is_ok() {
                 self.online.health.remove(&id);
                 self.reload_accounts();
             }
-        }
         if let (Some(id), Some(conn)) = (remove, &self.conn) {
             let _ = accounts::remove_account(conn, id);
             self.online.remove_confirm = None;
@@ -900,12 +900,11 @@ impl GardenApp {
         }
         ui.label(egui::RichText::new("Hidden accounts are out of the list, search and compose, and they don't sync. If every account is hidden they are all shown, so you can't lock yourself out.").size(12.0).color(p.weak));
         ui.add_space(PAD);
-        if let Some(id) = show {
-            if accounts::set_hidden(self.conn.as_ref().unwrap(), id, false).is_ok() {
+        if let Some(id) = show
+            && accounts::set_hidden(self.conn.as_ref().unwrap(), id, false).is_ok() {
                 self.reload_accounts();
                 self.sync_account(ctx, id);
             }
-        }
     }
 }
 

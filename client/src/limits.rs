@@ -56,18 +56,15 @@ impl Limits {
     /// May `incoming` more bytes be stored? `used` is what is on disk now, `pending` what this sync has
     /// written but not yet flushed.
     pub fn check(&self, used: u64, pending: u64, incoming: u64) -> Result<(), Blocked> {
-        if let Some(cap) = self.cap {
-            if used + pending + incoming > cap {
+        if let Some(cap) = self.cap
+            && used + pending + incoming > cap {
                 return Err(Blocked::LimitReached { cap, used: used + pending });
             }
-        }
-        if let Some(keep) = self.keep_free {
-            if let Some(free) = free_space(&self.dir) {
-                if free < pending + incoming + keep {
+        if let Some(keep) = self.keep_free
+            && let Some(free) = free_space(&self.dir)
+                && free < pending + incoming + keep {
                     return Err(Blocked::KeepFree { free, keep });
                 }
-            }
-        }
         Ok(())
     }
 }
@@ -129,8 +126,8 @@ mod tests {
     fn cap_blocks_only_what_would_pass_it() {
         let d = dir("cap");
         let l = Limits::new(&d, Some(50), None).unwrap();
-        assert!(l.check(10 * MB, 0, 1 * MB).is_ok());
-        assert!(l.check(49 * MB, 0, 1 * MB).is_ok(), "exactly at the limit is allowed");
+        assert!(l.check(10 * MB, 0, MB).is_ok());
+        assert!(l.check(49 * MB, 0, MB).is_ok(), "exactly at the limit is allowed");
         assert!(matches!(l.check(49 * MB, 0, 2 * MB), Err(Blocked::LimitReached { .. })));
         assert!(matches!(l.check(40 * MB, 8 * MB, 3 * MB), Err(Blocked::LimitReached { .. })), "pending writes count too");
     }

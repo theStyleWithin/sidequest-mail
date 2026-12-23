@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.theStyleWithin.SidequestMail</id>
+  <name>Sidequest Mail</name>
+  <summary>A private, offline-first email client for Proton Mail and Gmail</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-REE-2.0</project_license>
+  <developer_name>Sidequest Mail</developer_name>
+  <url type="homepage">https://github.com/theStyleWithin/sidequest-mail</url>
+  <url type="bugtracker">https://github.com/theStyleWithin/sidequest-mail/issues</url>
+  <launchable type="desktop-id">io.github.theStyleWithin.SidequestMail.desktop</launchable>
+  <description>
+    <p>Sidequest Mail keeps your mail in an encrypted mailbox on your own computer. It works offline, has no account, no telemetry and no update server, and never connects anywhere except the mail providers you add.</p>
+    <p>It reads and sends mail through Proton Mail Bridge or a Gmail app password, warns you about scam and spoofed senders, scrubs ads and trackers out of messages, and comes with seven game-style themes.</p>
+    <ul>
+      <li>Encrypted local mailbox, optional passphrase, auto-lock when idle</li>
+      <li>Instant new-mail notices (IMAP IDLE) and drafts that sync both ways</li>
+      <li>Scam and spoof checker for well-known brands</li>
+      <li>Ad and tracker scrubber, with a one-click view of the original</li>
+      <li>Portable mode: run it from a USB stick and leave nothing behind</li>
+    </ul>
+  </description>
+  <categories>
+    <category>Network</category>
+    <category>Email</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-23"/>
+  </releases>
+</component>
