@@ -38,6 +38,13 @@ pub struct Config {
     pub trust: Trust,
 }
 
+// The password is wiped from memory when the settings are dropped.
+impl Drop for Config {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.password);
+    }
+}
+
 // Never print the password.
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -86,7 +93,8 @@ fn transport(cfg: &Config) -> Result<SmtpTransport, SmtpError> {
     let tls = match cfg.security {
         Security::None => Tls::None,
         sec => {
-            let mut b = TlsParametersBuilder::new(cfg.host.clone());
+            // TLS 1.2 or newer only: no fallback to the broken old versions.
+            let mut b = TlsParametersBuilder::new(cfg.host.clone()).set_min_tls_version(lettre::transport::smtp::client::TlsVersion::Tlsv12);
             if cfg.trust == Trust::LoopbackSelfSigned {
                 b = b.dangerous_accept_invalid_certs(true).dangerous_accept_invalid_hostnames(true);
             }

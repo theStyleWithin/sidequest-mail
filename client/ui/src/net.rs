@@ -50,7 +50,9 @@ fn explain(kind: ProviderKind, what: &str, raw: &str) -> String {
         ProviderKind::Gmail if lower.contains("login") || lower.contains("auth") || lower.contains("credential") || lower.contains("password") => " Use an app password (Google Account > Security > App passwords), not your Google password.",
         _ => "",
     };
-    format!("{what}: {raw}.{hint}")
+    // The text comes from a server we don't control: keep it to one short, plain line.
+    let raw = garden_core::text::display_line(raw, 300);
+    format!("{what}: {}.{hint}", raw.trim_end_matches('.'))
 }
 
 /// Check the sign-in details for both reading (IMAP) and sending (SMTP). Reads and sends nothing.

@@ -54,6 +54,13 @@ pub struct Config {
     pub trust: Trust,
 }
 
+// The password is wiped from memory when the settings are dropped.
+impl Drop for Config {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.password);
+    }
+}
+
 // Never print the password.
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -91,6 +98,8 @@ pub struct ImapSource<T: Read + Write> {
 
 pub fn connect(cfg: &Config) -> Result<ImapSource<native_tls::TlsStream<TcpStream>>, ImapError> {
     let mut builder = TlsConnector::builder();
+    // TLS 1.2 or newer only: no fallback to the broken old versions.
+    builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
     if cfg.trust == Trust::LoopbackSelfSigned {
         if !is_loopback(&cfg.host) {
             return Err(ImapError(format!("refusing to skip certificate checks for non-local host {:?}", cfg.host)));

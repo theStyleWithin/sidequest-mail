@@ -126,6 +126,11 @@ impl GardenApp {
             .unwrap_or_default();
         self.pending_db = reader::draft_count(conn).unwrap_or(0);
         self.accounts = fresh;
+        // Accounts can disappear while a compose window is open; never leave it pointing past the end.
+        match self.compose.as_mut() {
+            Some(c) if !self.accounts.is_empty() => c.from = c.from.min(self.accounts.len() - 1),
+            _ => self.compose = None,
+        }
         if let Some((id, folder, msg)) = keep {
             if let Some(ai) = self.accounts.iter().position(|a| a.id == id) {
                 self.acct = ai;
@@ -531,7 +536,7 @@ impl GardenApp {
                         ui.end_row();
                     }
                     ui.label(kind.secret_label());
-                    ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut add.secret).password(true).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
+                    ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut add.secret).id(egui::Id::new("add-secret")).password(true).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
                     ui.end_row();
                 });
             });
@@ -601,6 +606,9 @@ impl GardenApp {
         }
         if keep {
             self.online.add = Some(add);
+        } else {
+            // The typed password must not linger in the text box's undo history.
+            egui::text_edit::TextEditState::default().store(ctx, egui::Id::new("add-secret"));
         }
     }
 

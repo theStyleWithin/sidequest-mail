@@ -42,8 +42,23 @@ pub fn body_text(raw: &[u8]) -> String {
     clean(&text)
 }
 
+/// Characters that can make text read differently from how it is stored: the explicit
+/// direction overrides, embeddings and isolates (for example, "invoice\u{202E}fdp.exe" shows as
+/// "invoiceexe.pdf"). Plain left-to-right and right-to-left marks are kept.
+fn is_spoofing(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}')
+}
+
+/// A header or name shown on one line: no control or direction-spoofing characters, whitespace
+/// collapsed, and cut to `max` characters.
+pub fn display_line(s: &str, max: usize) -> String {
+    let cleaned: String = s.chars().map(|c| if c.is_control() || is_spoofing(c) { ' ' } else { c }).collect();
+    let line = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > max { line.chars().take(max).collect::<String>() + "…" } else { line }
+}
+
 fn clean(s: &str) -> String {
-    let mut out: String = s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).collect();
+    let mut out: String = s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| *c == '\n' || *c == '\t' || !(c.is_control() || is_spoofing(*c))).collect();
     while out.contains("\n\n\n") {
         out = out.replace("\n\n\n", "\n\n");
     }
@@ -96,7 +111,7 @@ fn strip_html(html: &str) -> String {
 
 /// One line for the message list.
 pub fn preview(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect()
+    display_line(text, 140).trim_end_matches('…').to_string()
 }
 
 #[cfg(test)]
@@ -134,6 +149,14 @@ mod tests {
     #[test]
     fn control_characters_are_removed() {
         assert_eq!(body_text(b"\r\nA\x1b[31mB\x07C"), "A[31mBC");
+    }
+
+    #[test]
+    fn direction_tricks_are_removed_from_bodies_and_headers() {
+        assert_eq!(body_text("Content-Type: text/plain; charset=utf-8\r\n\r\ninvoice\u{202E}fdp.exe".as_bytes()), "invoicefdp.exe");
+        assert_eq!(display_line("Re: invoice\u{202E}fdp.exe\u{2066}\n\tx", 100), "Re: invoice fdp.exe x");
+        assert_eq!(display_line(&"y".repeat(400), 300).chars().count(), 301);
+        assert_eq!(display_line("שלום", 10), "שלום", "real right-to-left text is untouched");
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
         let mut fst = conn.prepare("SELECT id, name FROM folders WHERE account_id = ?1 ORDER BY (name = 'INBOX') DESC, name")?;
         let frows: Vec<(i64, String)> = fst.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
         for (folder_id, name) in frows {
+            let name = text::display_line(&name, 120);
             let mut mst = conn.prepare(
                 "SELECT id, subject, from_addr, date_ts, preview, (seen = 0 AND read_local = 0), via
                  FROM messages WHERE folder_id = ?1 ORDER BY date_ts IS NULL, date_ts DESC, uid DESC",

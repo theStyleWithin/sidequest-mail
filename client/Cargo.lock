@@ -979,6 +979,7 @@ dependencies = [
  "garden_core",
  "imap",
  "native-tls",
+ "zeroize",
 ]
 
 [[package]]
@@ -987,6 +988,7 @@ version = "0.1.0"
 dependencies = [
  "lettre",
  "native-tls",
+ "zeroize",
 ]
 
 [[package]]

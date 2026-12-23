@@ -223,9 +223,12 @@ pub fn load_credentials(conn: &Connection) -> Result<Vec<Credentials>> {
             address,
             username,
             secret: Zeroizing::new(secret),
-            imap: Endpoint { host: ih, port: ip, security: Sec::from_code(&is) },
-            smtp: Endpoint { host: sh, port: sp, security: Sec::from_code(&ss) },
+            // Known providers always use their own built-in servers. Hosts stored in the file are
+            // ignored, so a tampered or copied mailbox can't redirect a password to another server.
+            imap: kind.imap(),
+            smtp: kind.smtp(),
         });
+        let _ = (ih, ip, is, sh, sp, ss);
     }
     Ok(out)
 }
