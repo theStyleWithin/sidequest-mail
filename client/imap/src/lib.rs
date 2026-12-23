@@ -174,6 +174,12 @@ pub fn connect(cfg: &Config) -> Result<ImapSource<Tls>, ImapError> {
     };
     let ImapClient::Tls(client) = client;
     let session = client.login(&cfg.username, &cfg.password).map_err(|(e, _)| ImapError(format!("login failed: {e}")))?;
+    let mut session = session;
+    // Say who we are (RFC 2971 ID): name and version only, nothing about this computer or person.
+    // Optional: servers that don't know the command just ignore it.
+    if session.capabilities().is_ok_and(|c| c.has_str("ID")) {
+        let _ = session.run_command_and_check_ok(concat!("ID (\"name\" \"Sidequest Mail\" \"version\" \"", env!("CARGO_PKG_VERSION"), "\")"));
+    }
     Ok(ImapSource { session })
 }
 

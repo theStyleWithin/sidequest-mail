@@ -29,12 +29,24 @@ pub struct Prefs {
     /// message is never changed either way.
     #[serde(default)]
     pub keep_ads: bool,
+    /// Lock a passphrase-protected mailbox after this many idle minutes. `None` = the default (15),
+    /// `Some(0)` = never.
+    #[serde(default)]
+    pub idle_lock_min: Option<u32>,
     /// The quote shown last time, so it is not repeated.
     #[serde(default)]
     pub last_quote: String,
 }
 
+/// Minutes of no use before a passphrase mailbox locks itself, unless the person changed it.
+pub const DEFAULT_IDLE_LOCK_MIN: u32 = 15;
+
 impl Prefs {
+    /// The idle-lock delay in minutes, 0 meaning never.
+    pub fn idle_lock_minutes(&self) -> u32 {
+        self.idle_lock_min.unwrap_or(DEFAULT_IDLE_LOCK_MIN).min(24 * 60)
+    }
+
     pub fn sanitize(&mut self) {
         self.quotes.sanitize();
         if let Some(n) = &mut self.display_name {

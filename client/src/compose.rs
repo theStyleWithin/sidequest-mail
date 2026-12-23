@@ -87,6 +87,10 @@ fn encode_subject(s: &str) -> String {
     words.iter().map(|w| format!("=?UTF-8?B?{}?=", base64(w.as_bytes()))).collect::<Vec<_>>().join("\r\n ")
 }
 
+/// Who sent this, said plainly. Providers weigh mail better when the program announces itself
+/// honestly and consistently than when it pretends to be something else.
+pub const USER_AGENT: &str = concat!("Sidequest Mail/", env!("CARGO_PKG_VERSION"));
+
 pub fn build(d: &Draft) -> Result<Vec<u8>, ComposeError> {
     no_control(d.from, "From")?;
     no_control(d.to, "To")?;
@@ -118,13 +122,14 @@ pub fn build(d: &Draft) -> Result<Vec<u8>, ComposeError> {
     };
 
     let msg = format!(
-        "From: {}\r\nTo: {}\r\nSubject: {}\r\nDate: {}\r\nMessage-ID: <{}@{}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: {}\r\n\r\n{}\r\n",
+        "From: {}\r\nTo: {}\r\nSubject: {}\r\nDate: {}\r\nMessage-ID: <{}@{}>\r\nUser-Agent: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: {}\r\n\r\n{}\r\n",
         d.from.trim(),
         to.join(", "),
         encode_subject(d.subject),
         dates::rfc2822(d.date_ts),
         id,
         domain,
+        USER_AGENT,
         encoding,
         body
     );
@@ -169,7 +174,7 @@ mod tests {
         assert_eq!(mail.get_body().unwrap().trim_end(), "Héllo wörld\r\nline two");
         assert_eq!(mail.headers.get_first_value("Date").unwrap(), "Wed, 18 Nov 2026 09:14:00 +0000");
         // exactly the headers we wrote, nothing smuggled in
-        assert_eq!(mail.headers.iter().map(|h| h.get_key()).collect::<Vec<_>>(), ["From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Content-Type", "Content-Transfer-Encoding"]);
+        assert_eq!(mail.headers.iter().map(|h| h.get_key()).collect::<Vec<_>>(), ["From", "To", "Subject", "Date", "Message-ID", "User-Agent", "MIME-Version", "Content-Type", "Content-Transfer-Encoding"]);
     }
 
     #[test]

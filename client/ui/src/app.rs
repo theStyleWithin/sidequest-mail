@@ -126,6 +126,8 @@ pub struct GardenApp {
     prefs_path: Option<PathBuf>,
     quote: Option<Quote>,
     settings_open: bool,
+    /// The last time the person touched the window; drives the idle lock.
+    last_activity: std::time::Instant,
     q_text: String,
     q_by: String,
     pw_new: String,
@@ -213,6 +215,7 @@ impl GardenApp {
             prefs_path: None,
             quote: None,
             settings_open: false,
+            last_activity: std::time::Instant::now(),
             q_text: String::new(),
             q_by: String::new(),
             pw_new: String::new(),
@@ -792,6 +795,21 @@ impl GardenApp {
                 quotes_changed = true;
             }
             ui.add_space(8.0);
+            if protection == Some(Protection::Passphrase) {
+                ui.horizontal(|ui| {
+                    let mut mins = self.prefs.idle_lock_minutes();
+                    ui.label("Lock the mailbox after");
+                    if ui.add(egui::DragValue::new(&mut mins).range(0..=240).suffix(" min")).on_hover_text("Minutes without using the window. 0 = never lock.").changed() {
+                        self.prefs.idle_lock_min = Some(mins);
+                        quotes_changed = true;
+                    }
+                    ui.label("without use");
+                });
+                ui.label(egui::RichText::new("0 means never. Locking wipes the mailbox from memory; the passphrase opens it again and any message you were writing is kept as a draft.").size(12.0).color(p.weak));
+            } else if real_mailbox {
+                ui.label(egui::RichText::new("Auto-lock needs a passphrase (Settings > Passphrase). This mailbox has none, so there is nothing to lock.").size(12.0).color(p.weak));
+            }
+            ui.add_space(8.0);
             ui.label(egui::RichText::new("Home quotes").strong().color(p.text));
             ui.add_space(4.0);
             let q = &mut self.prefs.quotes;
@@ -1072,7 +1090,59 @@ impl GardenApp {
     }
 
     /// Draw one frame. Kept separate from `eframe::App` so tests can run it headless.
+    /// Lock a passphrase mailbox that has sat unused: save any half-written message as a draft, close
+    /// the connection and wipe the key and everything read from the mailbox, and show the passphrase
+    /// screen. Does nothing for guests, demo data or mailboxes without a passphrase.
+    pub(crate) fn lock_now(&mut self) {
+        let Some(path) = self.db_path.clone() else { return };
+        if self.conn.is_none() || self.guest || store::protection_of(&path) != Some(Protection::Passphrase) {
+            return;
+        }
+        if self.compose.as_ref().is_some_and(|c| !(c.to.trim().is_empty() && c.subject.trim().is_empty() && c.body.trim().is_empty())) {
+            let _ = self.save_compose_draft();
+        }
+        self.stop_watchers();
+        self.online.on = false;
+        self.online.started = false; // after unlocking, reconnect if it was left online
+        self.online.health.clear();
+        self.online.key = None; // the key is wiped when dropped
+        self.online.add = None;
+        self.online.eject = None;
+        self.online.confirm_offline = None;
+        self.online.remove_confirm = None;
+        self.conn = None;
+        self.accounts = Vec::new();
+        self.msg = None;
+        self.compose = None;
+        self.compose_error = None;
+        self.settings_open = false;
+        self.pw_new.clear();
+        self.pw_new2.clear();
+        self.lock = Some(LockState { path, pass: String::new(), error: None, focused: false });
+    }
+
+    /// Track use, and lock after the idle time set in Settings.
+    fn idle_lock(&mut self, ctx: &egui::Context) {
+        if self.conn.is_none() || self.guest {
+            return;
+        }
+        if ctx.input(|i| !i.events.is_empty() || i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) {
+            self.last_activity = std::time::Instant::now();
+        }
+        let minutes = self.prefs.idle_lock_minutes();
+        if minutes == 0 || self.db_path.as_deref().and_then(store::protection_of) != Some(Protection::Passphrase) {
+            return;
+        }
+        let limit = std::time::Duration::from_secs(minutes as u64 * 60);
+        if self.last_activity.elapsed() >= limit {
+            self.lock_now();
+        } else {
+            ctx.request_repaint_after((limit - self.last_activity.elapsed()).min(std::time::Duration::from_secs(30)));
+        }
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context) {
+        self.idle_lock(ctx);
         if self.applied != Some(self.current) {
             style::apply(ctx, &self.themes[self.current].1);
             self.applied = Some(self.current);
@@ -1868,6 +1938,34 @@ mod tests {
         drop(app);
         let app = GardenApp::locked(path);
         assert!(app.lock.is_some() && app.welcome.is_none());
+    }
+
+    #[test]
+    fn an_idle_passphrase_mailbox_locks_itself_and_keeps_the_message_being_written() {
+        let path = temp_path("idlelock");
+        let mut app = GardenApp::locked(path.clone());
+        app.create_mailbox("", "long enough pw", "long enough pw").unwrap();
+        app.conn.as_ref().unwrap().execute("INSERT INTO accounts(label,address,provider,imap_host,smtp_host,kind) VALUES('ada','ada@proton.me','Proton','h','h','proton')", []).unwrap();
+        app.reload_accounts();
+        assert!(frame(&mut app) > 0 && app.conn.is_some());
+        app.compose = Some(Compose { draft_id: None, from: 0, to: "friend@example.org".into(), subject: "hi".into(), body: "half written".into() });
+        // Recent use: stays open.
+        app.last_activity = std::time::Instant::now();
+        frame(&mut app);
+        assert!(app.conn.is_some() && app.lock.is_none());
+        // Idle for longer than the limit: locks.
+        app.last_activity = std::time::Instant::now() - std::time::Duration::from_secs(16 * 60);
+        frame(&mut app);
+        assert!(app.conn.is_none() && app.lock.is_some() && app.online.key.is_none() && app.accounts.is_empty() && app.compose.is_none());
+        // The right passphrase opens it again, and the draft is there.
+        assert!(app.unlock("wrong wrong").is_err());
+        app.unlock("long enough pw").unwrap();
+        assert!(reader::draft_count(app.conn.as_ref().unwrap()).unwrap() == 1, "the half-written message was saved as a draft");
+        // "Never" is honoured, and a mailbox with no passphrase has nothing to lock.
+        app.prefs.idle_lock_min = Some(0);
+        app.last_activity = std::time::Instant::now() - std::time::Duration::from_secs(5 * 3600);
+        frame(&mut app);
+        assert!(app.conn.is_some());
     }
 
     #[test]

@@ -95,6 +95,21 @@ Add an account in Settings > Accounts (or on the empty screen). It needs Online,
 On the road map: Gmail browser sign-in (OAuth), Outlook / Microsoft 365, iCloud, Fastmail, Yahoo,
 any IMAP/SMTP provider. Sign-in details live inside the encrypted mailbox, so they travel with a portable drive.
 
+## Push mail, auto-lock and how the app introduces itself
+
+- **Instant mail.** While online, each account keeps a read-only IMAP IDLE connection open on its
+  inbox and syncs the moment the server reports new mail. Servers without IDLE fall back to a check
+  every minute; a slow 10-minute check stays as a backstop.
+- **Auto-lock** (Settings > Reading, passphrase mailboxes only, default 15 minutes, 0 = never).
+  After that long unused the app saves any half-written message as a draft, closes the mailbox, wipes
+  the key and everything read from it, and shows the passphrase screen. A mailbox with no passphrase
+  has nothing to lock.
+- **Honest identity.** Sent mail is complete and standards-compliant (From, Date, Message-ID on the
+  sender's domain, MIME headers) and carries `User-Agent: Sidequest Mail/<version>`; after sign-in
+  the app tells the server its name and version (IMAP ID) and nothing else. It does not pretend to
+  be another mail program. Signing in with Bridge credentials or a Gmail app password, and sending
+  only what you wrote, is what keeps providers from treating it as abuse.
+
 ## Scam and ad protection
 
 Every message is checked on your computer. Nothing is sent anywhere.

@@ -83,7 +83,7 @@ pub(super) struct Online {
     pub signed_in: HashSet<i64>,
     pub sending: bool,
     last_poll: Option<Instant>,
-    started: bool,
+    pub(super) started: bool,
     /// Accounts with a push watcher running (stop flag for each).
     watchers: HashMap<i64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Accounts whose server can't push.

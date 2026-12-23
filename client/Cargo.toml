@@ -9,7 +9,7 @@ members = ["ui", "imap", "smtp"]
 
 [dependencies]
 mailparse = "0.19.0"
-rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
 argon2 = "0.5"
 zeroize = "1"
 getrandom = "0.2"
