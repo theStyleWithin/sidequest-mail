@@ -194,7 +194,7 @@ pub fn sync_folder_limited<S: MailSource>(conn: &mut Connection, account_id: i64
 }
 
 /// Subject, From and Date for the list view. The raw message is always stored untouched as well.
-fn headers(raw: &[u8]) -> (Option<String>, Option<String>, Option<i64>) {
+pub(crate) fn headers(raw: &[u8]) -> (Option<String>, Option<String>, Option<i64>) {
     match mailparse::parse_headers(raw) {
         Ok((h, _)) => (
             h.get_first_value("Subject").map(|s| crate::text::display_line(&s, 300)),

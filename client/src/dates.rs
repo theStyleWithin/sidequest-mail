@@ -29,6 +29,12 @@ pub fn civil(ts: i64) -> Civil {
     Civil { year, month, day, hour: secs / 3600, minute: secs % 3600 / 60, second: secs % 60, weekday: (days + 4).rem_euclid(7) as usize }
 }
 
+/// "2026-12-23", for file names.
+pub fn iso_day(ts: i64) -> String {
+    let c = civil(ts);
+    format!("{:04}-{:02}-{:02}", c.year, c.month, c.day)
+}
+
 /// For the message list: "Nov 18" this year, "2025-11-18" earlier.
 pub fn short(ts: i64, now: i64) -> String {
     let (c, n) = (civil(ts), civil(now));

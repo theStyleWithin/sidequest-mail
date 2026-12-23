@@ -60,6 +60,9 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
     let mut accounts = Vec::new();
     let mut st = conn.prepare("SELECT id, label, address, provider, kind FROM accounts ORDER BY id")?;
     let rows: Vec<(i64, String, String, String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_>>()?;
+    // Hidden accounts are left out, unless that would leave nothing to show.
+    let hidden = crate::accounts::hidden_ids(conn)?;
+    let rows: Vec<_> = if hidden.len() < rows.len() { rows.into_iter().filter(|r| !hidden.contains(&r.0)).collect() } else { rows };
     for (id, label, address, provider, kind) in rows {
         let source = source_tag(&kind);
         let mut folders = Vec::new();

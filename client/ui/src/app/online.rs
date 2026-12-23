@@ -19,6 +19,8 @@ pub(super) enum Event {
     Tested { seq: u64, result: Result<(), String> },
     Synced { account_id: i64, result: Result<net::SyncSummary, String> },
     Sent { account_id: i64, result: Result<(), String> },
+    Ejected { result: Result<(PathBuf, garden_core::eject::Summary), String> },
+    Imported { result: Result<garden_core::eject::Imported, String> },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -40,6 +42,11 @@ pub(super) struct AddUi {
     pub testing: bool,
     pub seq: u64,
     pub error: Option<String>,
+    /// Signing in again to an account that is already here (for example after an import).
+    pub existing: Option<i64>,
+    pub import_path: String,
+    pub import_pass: String,
+    pub importing: bool,
 }
 
 impl AddUi {
@@ -54,6 +61,7 @@ impl AddUi {
 impl Drop for AddUi {
     fn drop(&mut self) {
         self.secret.zeroize();
+        self.import_pass.zeroize();
     }
 }
 
@@ -73,13 +81,14 @@ pub(super) struct Online {
     /// Set when going offline would leave mail behind. Lists what is missing.
     pub confirm_offline: Option<Vec<String>>,
     pub remove_confirm: Option<i64>,
+    pub eject: Option<super::eject_ui::EjectUi>,
     pub note: Option<String>,
 }
 
 impl Default for Online {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Online { on: false, key: None, tx, rx, health: HashMap::new(), signed_in: HashSet::new(), sending: false, last_poll: None, started: false, add: None, confirm_offline: None, remove_confirm: None, note: None }
+        Online { on: false, key: None, tx, rx, health: HashMap::new(), signed_in: HashSet::new(), sending: false, last_poll: None, started: false, add: None, confirm_offline: None, remove_confirm: None, eject: None, note: None }
     }
 }
 
@@ -107,6 +116,12 @@ pub(super) fn badge(ui: &Ui, right_top: Pos2, tag: &str, p: &Palette, font: Font
 
 pub(super) fn badge_width(ui: &Ui, tag: &str, font: FontId) -> f32 {
     if tag.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(tag.to_string(), font, Color32::WHITE).size().x + 14.0 }
+}
+
+impl Online {
+    pub(super) fn tx(&self) -> Sender<Event> {
+        self.tx.clone()
+    }
 }
 
 impl GardenApp {
@@ -342,6 +357,34 @@ impl GardenApp {
                         }
                     }
                 }
+                Event::Ejected { result } => {
+                    if let Some(e) = self.online.eject.as_mut() {
+                        e.busy = false;
+                        match result {
+                            Ok(saved) => e.saved = Some(saved),
+                            Err(err) => e.error = Some(err),
+                        }
+                    }
+                }
+                Event::Imported { result } => {
+                    let mut sign_in: Option<i64> = None;
+                    if let Some(add) = self.online.add.as_mut() {
+                        add.importing = false;
+                        match result {
+                            Ok(i) => {
+                                self.online.note = Some(format!("Imported {}: {} messages and {} drafts. Sign in again to go online.", i.address, i.messages, i.drafts));
+                                sign_in = Some(i.account_id);
+                            }
+                            Err(e) => add.error = Some(e),
+                        }
+                    }
+                    if let Some(id) = sign_in {
+                        self.online.add = None;
+                        changed = true;
+                        self.reload_accounts();
+                        self.open_sign_in(id);
+                    }
+                }
                 Event::Tested { seq, result } => {
                     if let Some(add) = self.online.add.as_mut().filter(|a| a.seq == seq) {
                         add.testing = false;
@@ -497,7 +540,9 @@ impl GardenApp {
         let online = self.online.on;
         let (mut open, mut go_online, mut test, mut save) = (true, false, false, false);
         let mut add = self.online.add.take().unwrap();
-        egui::Window::new("Add an account").anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(500.0).show(ctx, |ui| {
+        let existing = add.existing.is_some();
+        let mut import = false;
+        egui::Window::new(if existing { "Sign in again" } else { "Add an account" }).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(500.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 300.0).max(200.0)).show(ui, |ui| {
                 if !online {
                     ui.label("Signing in needs a connection, and Offline mode keeps everything disconnected.");
@@ -507,6 +552,7 @@ impl GardenApp {
                     }
                     ui.add_space(8.0);
                 }
+                if !existing {
                 ui.label(egui::RichText::new("Choose a provider").strong().color(p.text));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -520,7 +566,15 @@ impl GardenApp {
                 });
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(format!("On the road map: {}.", COMING_SOON.join(", "))).size(12.0).color(p.weak));
-                let Some(kind) = add.kind else { return };
+                } else {
+                    ui.label(format!("{} was imported without its password. Enter it again to go online.", add.address));
+                }
+                let Some(kind) = add.kind else {
+                    ui.add_space(12.0);
+                    ui.separator();
+                    import_section(ui, &mut add, p, &mut import);
+                    return;
+                };
                 ui.add_space(12.0);
                 for (i, step) in kind.help().iter().enumerate() {
                     ui.label(egui::RichText::new(format!("{}.  {step}", i + 1)).size(12.0).color(p.weak));
@@ -528,7 +582,7 @@ impl GardenApp {
                 ui.add_space(12.0);
                 egui::Grid::new("add-account").num_columns(2).spacing([PAD, 8.0]).show(ui, |ui| {
                     ui.label("Email address");
-                    ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut add.address).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
+                    ui.add_enabled_ui(!existing, |ui| ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut add.address).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0))));
                     ui.end_row();
                     if kind == ProviderKind::Proton {
                         ui.label("Bridge username");
@@ -547,7 +601,7 @@ impl GardenApp {
                     if ui.add_enabled(online && !add.testing && !add.secret.is_empty(), egui::Button::new(if add.testing { "Testing…" } else { "Test connection" })).clicked() {
                         test = true;
                     }
-                    if ui.add_enabled(online && add.passed(), egui::Button::new("Add account")).on_disabled_hover_text("Test the connection first").clicked() {
+                    if ui.add_enabled(online && add.passed(), egui::Button::new(if existing { "Save sign-in" } else { "Add account" })).on_disabled_hover_text("Test the connection first").clicked() {
                         save = true;
                     }
                     if add.passed() {
@@ -586,8 +640,24 @@ impl GardenApp {
             }
         }
         let mut keep = open;
+        if import {
+            self.online.add = Some(add);
+            self.start_import(ctx);
+            return;
+        }
         if save {
-            if let (Some(conn), Some((kind, address, username, secret))) = (&self.conn, add.values()) {
+            if let (Some(conn), Some((kind, address, username, secret)), Some(id)) = (&self.conn, add.values(), add.existing) {
+                match accounts::attach_sign_in(conn, id, &username, &secret) {
+                    Ok(()) => {
+                        self.reload_accounts();
+                        self.online.note = Some(format!("Signed in to {address}. Downloading your mail…"));
+                        let _ = kind;
+                        self.sync_account(ctx, id);
+                        keep = false;
+                    }
+                    Err(e) => add.error = Some(e.to_string()),
+                }
+            } else if let (Some(conn), Some((kind, address, username, secret))) = (&self.conn, add.values()) {
                 match accounts::add_account(conn, kind, &address, &username, &secret) {
                     Ok(id) => {
                         self.reload_accounts();
@@ -617,7 +687,7 @@ impl GardenApp {
     }
 
     /// Settings > Accounts.
-    pub(super) fn accounts_section(&mut self, ui: &mut Ui, p: &Palette) {
+    pub(super) fn accounts_section(&mut self, ui: &mut Ui, ctx_for_sync: &egui::Context, p: &Palette) {
         ui.label(egui::RichText::new("Accounts").strong().color(p.text));
         ui.add_space(4.0);
         let mut add = false;
@@ -626,23 +696,48 @@ impl GardenApp {
         if self.accounts.is_empty() {
             ui.label(egui::RichText::new("No accounts yet.").size(12.0).color(p.weak));
         }
-        for a in &self.accounts {
-            ui.horizontal(|ui| {
+        let can_hide = self.accounts.len() >= 2;
+        let mut hide: Option<i64> = None;
+        let mut eject: Option<i64> = None;
+        let mut sign_in: Option<i64> = None;
+        egui::Grid::new("account-rows").num_columns(4).spacing([8.0, 8.0]).show(ui, |ui| {
+            for a in &self.accounts {
+                let real = self.conn.is_some() && !self.guest;
                 ui.label(format!("{}  {}", kind_tag(a), a.address).trim().to_string());
-                if self.conn.is_some() && !self.guest {
-                    if self.online.remove_confirm == Some(a.id) {
+                if real && self.online.remove_confirm == Some(a.id) {
+                    ui.label("");
+                    ui.label("");
+                    ui.horizontal(|ui| {
                         if ui.button("Delete it and its mail from this computer").clicked() {
                             remove = Some(a.id);
                         }
                         if ui.button("Keep").clicked() {
                             confirm = Some(None);
                         }
-                    } else if ui.button("Remove").clicked() {
-                        confirm = Some(Some(a.id));
+                    });
+                } else if real {
+                    if can_hide {
+                        if ui.button("Hide").on_hover_text("Leave it out of the list. Nothing is deleted.").clicked() {
+                            hide = Some(a.id);
+                        }
+                    } else {
+                        ui.label("");
                     }
+                    if ui.button("Eject…").on_hover_text("Save it to a file, then take it off this computer").clicked() {
+                        eject = Some(a.id);
+                    }
+                    ui.horizontal(|ui| {
+                        if !self.online.signed_in.contains(&a.id) && ProviderKind::from_code(&a.kind).is_some() && ui.button("Sign in again").clicked() {
+                            sign_in = Some(a.id);
+                        }
+                        if ui.button("Remove").clicked() {
+                            confirm = Some(Some(a.id));
+                        }
+                    });
                 }
-            });
-        }
+                ui.end_row();
+            }
+        });
         ui.add_space(4.0);
         let can = self.can_connect();
         if ui.add_enabled(can, egui::Button::new("Add an account…")).on_disabled_hover_text("Open a real mailbox first. A guest session keeps nothing.").clicked() {
@@ -651,6 +746,18 @@ impl GardenApp {
         ui.label(egui::RichText::new("Removing an account only deletes the copy on this computer. Your mail stays with your provider.").size(12.0).color(p.weak));
         if let Some(c) = confirm {
             self.online.remove_confirm = c;
+        }
+        if let Some(id) = eject {
+            self.open_eject(id);
+        }
+        if let Some(id) = sign_in {
+            self.open_sign_in(id);
+        }
+        if let (Some(id), Some(conn)) = (hide, &self.conn) {
+            if accounts::set_hidden(conn, id, true).is_ok() {
+                self.online.health.remove(&id);
+                self.reload_accounts();
+            }
         }
         if let (Some(id), Some(conn)) = (remove, &self.conn) {
             let _ = accounts::remove_account(conn, id);
@@ -662,10 +769,58 @@ impl GardenApp {
             self.open_add_account();
         }
         ui.add_space(PAD);
+        self.hidden_section(ui, ctx_for_sync, p);
+    }
+
+    /// Settings > Hidden accounts.
+    fn hidden_section(&mut self, ui: &mut Ui, ctx: &egui::Context, p: &Palette) {
+        let Some(conn) = &self.conn else { return };
+        let hidden = accounts::hidden_accounts(conn).unwrap_or_default();
+        if hidden.is_empty() {
+            return;
+        }
+        ui.label(egui::RichText::new("Hidden accounts").strong().color(p.text));
+        ui.add_space(4.0);
+        let mut show: Option<i64> = None;
+        for (id, address, tag) in &hidden {
+            ui.horizontal(|ui| {
+                ui.label(format!("{tag}  {address}").trim().to_string());
+                if ui.button("Unhide").clicked() {
+                    show = Some(*id);
+                }
+            });
+        }
+        ui.label(egui::RichText::new("Hidden accounts are out of the list, search and compose, and they don't sync. If every account is hidden they are all shown, so you can't lock yourself out.").size(12.0).color(p.weak));
+        ui.add_space(PAD);
+        if let Some(id) = show {
+            if accounts::set_hidden(self.conn.as_ref().unwrap(), id, false).is_ok() {
+                self.reload_accounts();
+                self.sync_account(ctx, id);
+            }
+        }
     }
 }
 
 /// "Gmail", "Proton", or empty for a mailbox that was mirrored some other way.
 pub(super) fn kind_tag(a: &AccountView) -> String {
     ProviderKind::from_code(&a.kind).map(|k| k.tag().to_string()).unwrap_or_default()
+}
+
+/// "Import an ejected account": works offline, it only reads a file.
+fn import_section(ui: &mut Ui, add: &mut AddUi, p: &Palette, import: &mut bool) {
+    ui.label(egui::RichText::new("Have an account file from Eject?").strong().color(p.text));
+    ui.add_space(4.0);
+    egui::Grid::new("import-account").num_columns(2).spacing([PAD, 8.0]).show(ui, |ui| {
+        ui.label("File");
+        ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut add.import_path).hint_text("/path/to/name.sidequest-account").vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
+        ui.end_row();
+        ui.label("Passphrase");
+        ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut add.import_pass).password(true).hint_text("Only if you set one").vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
+        ui.end_row();
+    });
+    ui.add_space(4.0);
+    if ui.add_enabled(!add.importing, egui::Button::new(if add.importing { "Importing…" } else { "Import" })).clicked() {
+        *import = true;
+    }
+    ui.label(egui::RichText::new("Your mail and drafts come back as they were. You sign in again, because the file never holds your password.").size(12.0).color(p.weak));
 }

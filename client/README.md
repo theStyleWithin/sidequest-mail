@@ -95,6 +95,24 @@ Add an account in Settings > Accounts (or on the empty screen). It needs Online,
 On the road map: Gmail browser sign-in (OAuth), Outlook / Microsoft 365, iCloud, Fastmail, Yahoo,
 any IMAP/SMTP provider. Sign-in details live inside the encrypted mailbox, so they travel with a portable drive.
 
+## Eject, import and hide
+
+Modelled on Anti-Social's account tools.
+
+- **Eject account** (Settings > Accounts) saves one account to a single file: every message
+  byte-for-byte, its folders and drafts. It then reads the file back and compares it with the mailbox.
+  Only when that checks out, and you tick "I have the file and I know where it is", can the account be
+  removed from this computer. It is not a delete: **Import** (Add an account > "Have an account file?")
+  puts it all back, here or on another computer, and never overwrites an account that is already here.
+- The file **never contains your password**. After an import you sign in again. Give the file a
+  passphrase and it is encrypted (SQLCipher); without one it is a plain database, so keep it safe.
+  An imported file is treated as untrusted: servers are the provider's built-in ones, and list text is
+  re-derived from each message.
+- **Hide** (Settings, or right-click an account in the sidebar; needs two or more accounts) leaves an
+  account out of the sidebar, search and compose. Nothing is deleted and it does not sync while
+  hidden. **Hidden accounts** in Settings brings it back. If every account is hidden they are all
+  shown, so you can't lock yourself out.
+
 ## Mirror an account (command line)
 
 ```bash

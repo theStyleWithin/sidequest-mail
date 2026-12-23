@@ -240,6 +240,39 @@ fn open_with_key(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> 
     Ok(conn)
 }
 
+/// Create a new stand-alone file for an account export. With a passphrase it is encrypted (SQLCipher);
+/// without one it is a plain database. Never overwrites an existing file.
+pub fn create_export(path: impl AsRef<Path>, passphrase: Option<&str>) -> Result<Connection, StoreError> {
+    let path = path.as_ref();
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)?;
+    let conn = Connection::open(path)?;
+    if let Some(p) = passphrase {
+        conn.pragma_update(None, "key", p)?;
+    }
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+/// Open an export file for reading only. The file is untrusted: no schema tricks, strict checks.
+pub fn open_export(path: impl AsRef<Path>, passphrase: Option<&str>) -> Result<Connection, StoreError> {
+    let conn = Connection::open_with_flags(path.as_ref(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    if let Some(p) = passphrase {
+        conn.pragma_update(None, "key", p)?;
+    }
+    conn.pragma_update(None, "trusted_schema", "OFF")?;
+    conn.pragma_update(None, "cell_size_check", "ON")?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(|_| StoreError::WrongKeyOrCorrupt)?;
+    Ok(conn)
+}
+
 /// Open (or create) the encrypted store: SQLCipher (AES-256) with a key derived from the
 /// passphrase by Argon2id. The key material is wiped from memory after use.
 pub fn open_encrypted(path: impl AsRef<Path>, passphrase: &str) -> Result<Connection, StoreError> {

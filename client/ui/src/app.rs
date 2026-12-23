@@ -1,3 +1,4 @@
+mod eject_ui;
 mod online;
 
 use crate::demo;
@@ -101,6 +102,7 @@ enum Action {
     Reply,
     EditDraft,
     DeleteDraft,
+    Hide(i64),
 }
 
 pub struct GardenApp {
@@ -437,6 +439,14 @@ impl GardenApp {
                     }
                 }
             }
+            Action::Hide(id) => {
+                if let Some(conn) = &self.conn {
+                    if self.accounts.len() >= 2 && garden_core::accounts::set_hidden(conn, id, true).is_ok() {
+                        self.online.health.remove(&id);
+                        self.reload_accounts();
+                    }
+                }
+            }
             Action::EditDraft => {
                 if let Some(m) = self.msg.and_then(|i| self.accounts[self.acct].folders[self.folder].messages.get(i)).filter(|m| m.draft) {
                     self.compose_error = None;
@@ -741,7 +751,7 @@ impl GardenApp {
         let protection = if self.conn.is_some() && !self.guest { self.db_path.as_deref().and_then(store::protection_of) } else { None };
         egui::Window::new("Settings").anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(480.0).show(ctx, |ui| {
           egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 120.0).max(240.0)).show(ui, |ui| {
-            self.accounts_section(ui, p);
+            self.accounts_section(ui, ctx, p);
             ui.label(egui::RichText::new("Home quotes").strong().color(p.text));
             ui.add_space(4.0);
             let q = &mut self.prefs.quotes;
@@ -1080,6 +1090,7 @@ impl GardenApp {
             }
             self.settings_window(ctx, &p);
             self.add_account_window(ctx, &p);
+            self.eject_window(ctx, &p);
             return;
         }
         let real = self.conn.is_some();
@@ -1137,8 +1148,17 @@ impl GardenApp {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.add_space(PAD / 2.0);
             for ai in 0..self.accounts.len() {
+                let (rect, head_resp) = ui.allocate_exact_size(vec2(SIDE_W, ACCOUNT_H), Sense::click());
+                if self.conn.is_some() && !self.guest && self.accounts.len() >= 2 {
+                    let id = self.accounts[ai].id;
+                    head_resp.context_menu(|ui| {
+                        if ui.button("Hide this account").clicked() {
+                            action = Some(Action::Hide(id));
+                            ui.close_menu();
+                        }
+                    });
+                }
                 let a = &self.accounts[ai];
-                let (rect, _) = ui.allocate_exact_size(vec2(SIDE_W, ACCOUNT_H), Sense::hover());
                 avatar(ui, Pos2::new(rect.left() + PAD + 16.0, rect.center().y), 16.0, a.label.chars().next().unwrap_or('?'), &p, f(15.0));
                 let tx = rect.left() + PAD + 32.0 + 12.0;
                 let tw = rect.right() - tx - PAD;
@@ -1372,6 +1392,7 @@ impl GardenApp {
         self.settings_window(ctx, &p);
         self.offline_confirm_window(ctx, &p);
         self.add_account_window(ctx, &p);
+        self.eject_window(ctx, &p);
         let _ = (TextStyle::Body, Rect::NOTHING);
     }
 }
@@ -1634,6 +1655,82 @@ mod tests {
         assert!(!guest.can_connect());
         guest.open_add_account();
         assert!(guest.online.add.is_none());
+    }
+
+    #[test]
+    fn an_account_can_be_hidden_and_brought_back() {
+        let mut app = signed_in_mailbox("hide");
+        let conn = app.conn.as_ref().unwrap();
+        let second = acc::add_account(conn, ProviderKind::Proton, "ada@proton.example", "", "p").unwrap();
+        app.reload_accounts();
+        assert_eq!(app.accounts.len(), 2);
+        let first = app.accounts[0].id;
+        app.apply(Action::Hide(first));
+        assert_eq!(app.accounts.iter().map(|a| a.id).collect::<Vec<_>>(), vec![second]);
+        frame(&mut app);
+        // The last visible account can't be hidden: you'd have nothing left.
+        app.apply(Action::Hide(second));
+        assert_eq!(app.accounts.len(), 1);
+        assert_eq!(acc::hidden_accounts(app.conn.as_ref().unwrap()).unwrap().len(), 1);
+        acc::set_hidden(app.conn.as_ref().unwrap(), first, false).unwrap();
+        app.reload_accounts();
+        assert_eq!(app.accounts.len(), 2);
+    }
+
+    fn wait_for(app: &mut GardenApp, ctx: &egui::Context, done: impl Fn(&GardenApp) -> bool) {
+        for _ in 0..200 {
+            app.poll_online(ctx);
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("background work did not finish");
+    }
+
+    #[test]
+    fn eject_saves_a_checked_file_then_removes_the_account_and_import_brings_it_back() {
+        let mut app = signed_in_mailbox("eject");
+        let ctx = egui::Context::default();
+        let id = app.accounts[0].id;
+        app.open_eject(id);
+        let dir = std::env::temp_dir().join(format!("garden-ui-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        app.online.eject.as_mut().unwrap().dir = dir.display().to_string();
+        // Mismatched passphrases are refused before anything is written.
+        {
+            let e = app.online.eject.as_mut().unwrap();
+            (e.pass, e.pass2) = ("longenough1".into(), "different".into());
+        }
+        app.start_export(&ctx);
+        assert!(app.online.eject.as_ref().unwrap().error.is_some() && !dir.exists());
+        {
+            let e = app.online.eject.as_mut().unwrap();
+            (e.pass, e.pass2) = (String::new(), String::new());
+        }
+        frame(&mut app);
+        app.start_export(&ctx);
+        wait_for(&mut app, &ctx, |a| a.online.eject.as_ref().is_some_and(|e| e.saved.is_some() || e.error.is_some()));
+        let (path, summary) = app.online.eject.as_ref().unwrap().saved.clone().expect("saved and checked");
+        assert!(path.exists() && summary.messages == 1);
+        assert_eq!(app.accounts.len(), 1, "nothing is removed until the person confirms");
+        // Confirm and remove (what the button does).
+        garden_core::accounts::remove_account(app.conn.as_ref().unwrap(), id).unwrap();
+        app.online.eject = None;
+        app.reload_accounts();
+        assert!(app.accounts.is_empty());
+        frame(&mut app);
+        // Import it back from the Add account window.
+        app.open_add_account();
+        app.online.add.as_mut().unwrap().import_path = path.display().to_string();
+        app.start_import(&ctx);
+        wait_for(&mut app, &ctx, |a| a.online.add.as_ref().is_some_and(|x| x.existing.is_some()) || a.online.add.as_ref().is_some_and(|x| x.error.is_some()));
+        assert_eq!(app.accounts.len(), 1);
+        assert_eq!(app.accounts[0].folders[0].messages.len(), 1);
+        assert!(!app.online.signed_in.contains(&app.accounts[0].id), "the password did not travel");
+        assert!(app.online.add.as_ref().unwrap().existing.is_some(), "it asks you to sign in again");
+        frame(&mut app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

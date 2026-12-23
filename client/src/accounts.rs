@@ -196,10 +196,56 @@ pub fn add_account(conn: &Connection, kind: ProviderKind, address: &str, usernam
     Ok(id)
 }
 
+// ---- Hiding -------------------------------------------------------------------------------
+
+fn hidden_key(account_id: i64) -> String {
+    format!("hidden:{account_id}")
+}
+
+/// Hide an account from the sidebar, search and compose. Nothing is deleted; it keeps its mail and
+/// its place, and it does not sync while hidden. The flag lives inside the encrypted mailbox.
+pub fn set_hidden(conn: &Connection, account_id: i64, hidden: bool) -> Result<()> {
+    if hidden {
+        crate::reader::set_setting(conn, &hidden_key(account_id), "1")
+    } else {
+        conn.execute("DELETE FROM settings WHERE key = ?1", [hidden_key(account_id)])?;
+        Ok(())
+    }
+}
+
+/// Ids of hidden accounts that still exist.
+pub fn hidden_ids(conn: &Connection) -> Result<Vec<i64>> {
+    let mut st = conn.prepare("SELECT a.id FROM accounts a JOIN settings s ON s.key = 'hidden:' || a.id ORDER BY a.id")?;
+    st.query_map([], |r| r.get(0))?.collect()
+}
+
+/// (id, address, provider tag) of each hidden account, for the "Hidden accounts" list.
+pub fn hidden_accounts(conn: &Connection) -> Result<Vec<(i64, String, String)>> {
+    let mut out = Vec::new();
+    for id in hidden_ids(conn)? {
+        let (address, kind): (String, String) = conn.query_row("SELECT address, kind FROM accounts WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        out.push((id, address, ProviderKind::from_code(&kind).map(|k| k.tag().to_string()).unwrap_or_default()));
+    }
+    Ok(out)
+}
+
+/// Save (or replace) the sign-in of an account that already exists, for example one that was just
+/// imported from an eject file, which never carries its password.
+pub fn attach_sign_in(conn: &Connection, account_id: i64, username: &str, secret: &str) -> Result<(), AccountError> {
+    let (address, kind): (String, String) = conn.query_row("SELECT address, kind FROM accounts WHERE id = ?1", [account_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let secret: String = if kind == "gmail" { secret.chars().filter(|c| !c.is_whitespace()).collect() } else { secret.trim().to_string() };
+    if secret.is_empty() {
+        return Err(AccountError::EmptySecret);
+    }
+    let username = if username.trim().is_empty() { address.as_str() } else { username.trim() };
+    conn.execute("INSERT OR REPLACE INTO account_secrets(account_id, username, secret) VALUES (?1, ?2, ?3)", params![account_id, username, secret])?;
+    Ok(())
+}
+
 pub fn remove_account(conn: &Connection, account_id: i64) -> Result<()> {
     // Folders, messages, drafts and the secret go with it (ON DELETE CASCADE).
     conn.execute("DELETE FROM accounts WHERE id = ?1", [account_id])?;
-    conn.execute("DELETE FROM settings WHERE key IN (?1, ?2)", params![format!("full_sync:{account_id}"), format!("deferred:{account_id}")])?;
+    conn.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", params![format!("full_sync:{account_id}"), format!("deferred:{account_id}"), hidden_key(account_id)])?;
     Ok(())
 }
 
@@ -390,6 +436,40 @@ mod tests {
         assert!(matches!(downloaded(&c, id).unwrap(), Downloaded::Partial { .. }));
         record_sync(&c, id, &Report::default(), 400).unwrap();
         assert_eq!(downloaded(&c, id).unwrap(), Downloaded::Complete { at: 400 });
+    }
+
+    #[test]
+    fn hidden_accounts_leave_the_views_but_keep_everything_and_can_come_back() {
+        let c = db();
+        let a = add_account(&c, ProviderKind::Gmail, "a@example.org", "", "x").unwrap();
+        let b = add_account(&c, ProviderKind::Proton, "b@example.org", "", "y").unwrap();
+        set_hidden(&c, a, true).unwrap();
+        assert_eq!(hidden_ids(&c).unwrap(), vec![a]);
+        let shown: Vec<i64> = crate::reader::load_accounts(&c, 0).unwrap().iter().map(|x| x.id).collect();
+        assert_eq!(shown, vec![b]);
+        assert!(credentials_for(&c, a).unwrap().is_some(), "its sign-in is kept");
+        // Never locked out: if everything is hidden, everything is shown.
+        set_hidden(&c, b, true).unwrap();
+        assert_eq!(crate::reader::load_accounts(&c, 0).unwrap().len(), 2);
+        set_hidden(&c, a, false).unwrap();
+        set_hidden(&c, b, false).unwrap();
+        assert!(hidden_ids(&c).unwrap().is_empty());
+        // Removing a hidden account leaves no flag behind.
+        set_hidden(&c, a, true).unwrap();
+        remove_account(&c, a).unwrap();
+        assert!(hidden_ids(&c).unwrap().is_empty());
+        let left: i64 = c.query_row("SELECT COUNT(*) FROM settings WHERE key LIKE 'hidden:%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn an_imported_account_can_be_signed_in_again() {
+        let c = db();
+        c.execute("INSERT INTO accounts(label,address,provider,imap_host,smtp_host,kind) VALUES('a','a@example.org','p','h','h','gmail')", []).unwrap();
+        assert!(credentials_for(&c, 1).unwrap().is_none());
+        attach_sign_in(&c, 1, "", "abcd efgh").unwrap();
+        assert_eq!(&*credentials_for(&c, 1).unwrap().unwrap().secret, "abcdefgh");
+        assert_eq!(attach_sign_in(&c, 1, "", " ").unwrap_err(), AccountError::EmptySecret);
     }
 
     #[test]
