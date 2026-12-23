@@ -72,7 +72,13 @@ jobs:
         run: cat "${RUNNER_TEMP}/src/source.tar.gz" | tar -xz -f - 
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: cargo build --release --locked -p garden_ui
+        run: |
+          # OpenSSL is compiled from source here and needs a real Windows Perl and NASM, not the
+          # cut-down Perl that ships inside Git Bash.
+          choco install nasm -y --no-progress || true
+          export PATH="/c/Strawberry/perl/bin:/c/Program Files/NASM:$PATH"
+          which perl; perl -v | head -2; nasm -v || true
+          cargo build --release --locked -p garden_ui
       - name: Installer (Inno Setup)
         run: |
           choco install innosetup -y --no-progress
