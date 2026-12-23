@@ -134,10 +134,11 @@ pub fn sync_folder<S: MailSource>(conn: &mut Connection, account_id: i64, name: 
         let tx = conn.transaction()?;
         for m in &fetched {
             let (subject, from, ts) = headers(&m.raw);
+            let preview = crate::text::preview(&crate::text::body_text(&m.raw));
             tx.execute(
-                "INSERT OR REPLACE INTO messages(folder_id, uid, subject, from_addr, date_ts, seen, raw_mime, via)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'provider')",
-                params![folder_id, m.uid, subject, from, ts, m.seen, m.raw],
+                "INSERT OR REPLACE INTO messages(folder_id, uid, subject, from_addr, date_ts, seen, preview, raw_mime, via)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'provider')",
+                params![folder_id, m.uid, subject, from, ts, m.seen, preview, m.raw],
             )?;
             report.added += 1;
         }

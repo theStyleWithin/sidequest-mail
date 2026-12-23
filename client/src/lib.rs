@@ -2,6 +2,10 @@
 #![forbid(unsafe_code)]
 
 pub use rusqlite;
+pub mod compose;
+pub mod dates;
 pub mod mirror;
+pub mod reader;
 pub mod store;
+pub mod text;
 pub mod theme;

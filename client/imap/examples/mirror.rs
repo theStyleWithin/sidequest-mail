@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let provider = if gmail { "Google (Gmail IMAP)" } else { "Proton Mail, through Proton Mail Bridge" };
     conn.execute(
         "INSERT OR IGNORE INTO accounts(label, address, provider, imap_host, smtp_host) VALUES (?1, ?2, ?3, ?4, ?4)",
-        rusqlite::params![user, user, provider, cfg.host],
+        rusqlite::params![if gmail { "Gmail" } else { "Proton" }, user, provider, cfg.host],
     )?;
     let account_id: i64 = conn.query_row("SELECT id FROM accounts WHERE address = ?1", [&user], |r| r.get(0))?;
     let mut src = connect(&cfg)?;

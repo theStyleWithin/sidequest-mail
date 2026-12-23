@@ -63,8 +63,14 @@ milestone. Verify current provider rules before building.
 
 - `src/store.rs`: encrypted store (SQLCipher + Argon2id), owner-only files. See `docs/SECURITY.md`.
 
+- UI reads the encrypted mailbox (`GARDEN_DB=<file>`): unlock screen, real folders and messages,
+  plain-text bodies, local read state, outbox persisted in the store. Checked end to end: IMAP server
+  to encrypted file to UI, including a hostile HTML newsletter and an attachment.
+  Without `GARDEN_DB` it shows demo data.
+
 ## Next step
-Make the UI read from the mirrored database instead of demo data, then SMTP send from the outbox.
+Adversarial security review of the whole path (storage, sync, parsing, compose), then SMTP send
+from the outbox, then Gmail and real Proton Bridge testing.
 
 ## Original first step
 Define the SQLite schema and write a tiny IMAP-mirror prototype against a

@@ -22,15 +22,21 @@ user-owned data, interoperable by default.
 2. Pick a stack and add build/test commands here.
 3. Choose a license (none added yet on purpose).
 
-## Run the UI (demo data)
+## Run the UI
 
 ```bash
 cargo run -p garden_ui
 GARDEN_THEME=fantasy-rpg cargo run -p garden_ui   # start in another theme
 ```
 
-On Linux you need the usual X11/Wayland and OpenGL libraries. The UI shows demo
-messages only; IMAP sync is not built yet.
+To open a mirrored mailbox instead (you will be asked for the passphrase):
+
+```bash
+GARDEN_DB=mail.db cargo run -p garden_ui
+```
+
+On Linux you need the usual X11/Wayland and OpenGL libraries. Without `GARDEN_DB` the UI shows
+demo messages. Mail is shown as plain text only.
 
 ## Mirror an account (command line)
 

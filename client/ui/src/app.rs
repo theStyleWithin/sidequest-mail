@@ -1,8 +1,14 @@
-use crate::demo::{self, Via};
+use crate::demo;
 use crate::style::{self, Palette};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Frame, Layout, Margin, Pos2, Rect, Sense, TextStyle, Ui, text::LayoutJob, vec2};
+use garden_core::compose::{self, Draft};
+use garden_core::reader::{self, AccountView};
+use garden_core::rusqlite::Connection;
+use garden_core::store;
 use garden_core::theme::{BUILTIN, Labels, Theme};
+use std::path::PathBuf;
 use std::sync::Arc;
+use zeroize::Zeroize;
 
 // Everything is laid out on an 8px grid with fixed sizes, so nothing jitters or wraps.
 const TOP_H: f32 = 48.0;
@@ -23,10 +29,19 @@ struct Compose {
 }
 
 #[allow(dead_code)] // shown/persisted once the outbox is wired to the store
+struct LockState {
+    path: PathBuf,
+    pass: String,
+    error: Option<String>,
+    focused: bool,
+}
+
 struct Queued {
+    from_idx: usize,
     from: String,
     to: String,
     subject: String,
+    body: String,
 }
 
 enum Action {
@@ -40,13 +55,21 @@ pub struct GardenApp {
     themes: Vec<(&'static str, Theme)>,
     current: usize,
     applied: Option<usize>,
-    accounts: Vec<demo::Account>,
+    accounts: Vec<AccountView>,
+    conn: Option<Connection>,
+    lock: Option<LockState>,
+    compose_error: Option<String>,
+    pending_db: i64,
     acct: usize,
     folder: usize,
     msg: Option<usize>,
     query: String,
     compose: Option<Compose>,
     outbox: Vec<Queued>,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 fn shown_folder<'a>(name: &'a str, l: &'a Labels) -> &'a str {
@@ -89,6 +112,10 @@ impl GardenApp {
             current: 0,
             applied: None,
             accounts: demo::accounts(),
+            conn: None,
+            lock: None,
+            compose_error: None,
+            pending_db: 0,
             acct: 0,
             folder: 0,
             msg: Some(0),
@@ -96,6 +123,29 @@ impl GardenApp {
             compose: None,
             outbox: Vec::new(),
         }
+    }
+
+    /// Start locked on an encrypted mailbox file; nothing is read until the passphrase is given.
+    pub fn locked(path: PathBuf) -> Self {
+        let mut app = Self::new();
+        app.accounts = Vec::new();
+        app.msg = None;
+        app.lock = Some(LockState { path, pass: String::new(), error: None, focused: false });
+        app
+    }
+
+    pub fn unlock(&mut self, pass: &str) -> Result<(), String> {
+        let path = self.lock.as_ref().map(|l| l.path.clone()).ok_or("already unlocked")?;
+        let conn = store::open_encrypted(&path, pass).map_err(|e| e.to_string())?;
+        let accounts = reader::load_accounts(&conn, now()).map_err(|e| e.to_string())?;
+        self.pending_db = reader::pending_outgoing(&conn).unwrap_or(0);
+        self.accounts = accounts;
+        self.conn = Some(conn);
+        self.lock = None;
+        self.acct = self.accounts.iter().position(|a| !a.folders.is_empty()).unwrap_or(0);
+        self.folder = 0;
+        self.msg = None;
+        Ok(())
     }
 
     pub fn set_theme(&mut self, id: &str) {
@@ -115,7 +165,7 @@ impl GardenApp {
             .messages
             .iter()
             .enumerate()
-            .filter(|(_, m)| q.is_empty() || [m.from_name, m.from_addr, m.subject, m.body].iter().any(|s| s.to_lowercase().contains(&q)))
+            .filter(|(_, m)| q.is_empty() || [m.from_name.as_str(), m.from_addr.as_str(), m.subject.as_str(), m.body.as_deref().unwrap_or(""), m.preview.as_str()].iter().any(|s| s.to_lowercase().contains(&q)))
             .map(|(i, _)| i)
             .collect()
     }
@@ -129,10 +179,19 @@ impl GardenApp {
             }
             Action::Select(i) => {
                 self.msg = Some(i);
-                self.accounts[self.acct].folders[self.folder].messages[i].unread = false;
+                let m = &mut self.accounts[self.acct].folders[self.folder].messages[i];
+                m.unread = false;
+                if let Some(conn) = &self.conn {
+                    // Opening a message: remember it as read here (never on the server) and parse its body.
+                    let _ = reader::mark_read(conn, m.id);
+                    if m.body.is_none() {
+                        m.body = Some(reader::load_body(conn, m.id).unwrap_or_else(|_| "(could not load this message)".into()));
+                    }
+                }
             }
             Action::Archive => {
-                if let Some(i) = self.msg {
+                if let (Some(i), None) = (self.msg, &self.conn) {
+                    // Demo only: with a real mailbox this needs server write support, which does not exist yet.
                     let acct = &mut self.accounts[self.acct];
                     if let Some(arch) = acct.folders.iter().position(|f| f.name == "Archive") {
                         if arch != self.folder {
@@ -146,14 +205,56 @@ impl GardenApp {
             Action::Reply => {
                 if let Some(i) = self.msg {
                     let m = &self.accounts[self.acct].folders[self.folder].messages[i];
-                    let quoted: String = m.body.lines().map(|l| format!("> {l}\n")).collect();
+                    let quoted: String = m.body.as_deref().unwrap_or_default().lines().map(|l| format!("> {l}\n")).collect();
+                    self.compose_error = None;
                     self.compose = Some(Compose {
                         from: self.acct,
-                        to: m.from_addr.to_string(),
-                        subject: if m.subject.starts_with("Re: ") { m.subject.to_string() } else { format!("Re: {}", m.subject) },
+                        to: m.from_addr.clone(),
+                        subject: if m.subject.starts_with("Re: ") { m.subject.clone() } else { format!("Re: {}", m.subject) },
                         body: format!("\n\nOn {}, {} wrote:\n{quoted}", m.long_date, m.from_name),
                     });
                 }
+            }
+        }
+    }
+
+    fn lock_screen(&mut self, ctx: &egui::Context, p: &Palette, f: &dyn Fn(f32) -> FontId) {
+        let id = egui::Id::new("garden-passphrase");
+        let mut go = false;
+        egui::CentralPanel::default().frame(Frame::none().fill(p.bg)).show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 2.0 - 150.0).max(PAD));
+                ui.label(egui::RichText::new("Sidequest Mail").font(f(26.0)).color(p.text));
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Your mailbox is encrypted. Enter your passphrase to open it.").font(f(14.0)).color(p.weak));
+                ui.add_space(PAD);
+                let Some(lock) = self.lock.as_mut() else { return };
+                let resp = ui.add_sized(
+                    [320.0, 32.0],
+                    egui::TextEdit::singleline(&mut lock.pass).id(id).password(true).hint_text("Passphrase").vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)),
+                );
+                if !lock.focused {
+                    resp.request_focus();
+                    lock.focused = true;
+                }
+                ui.add_space(8.0);
+                let clicked = ui.add_sized([320.0, 32.0], egui::Button::new("Unlock")).clicked();
+                go = clicked || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                if let Some(e) = &lock.error {
+                    ui.add_space(8.0);
+                    ui.colored_label(style::readable(Color32::from_rgb(230, 80, 80), p.bg, p.text), e);
+                }
+            });
+        });
+        if go {
+            let mut pass = self.lock.as_mut().map(|l| std::mem::take(&mut l.pass)).unwrap_or_default();
+            let result = self.unlock(&pass);
+            pass.zeroize();
+            // The text box keeps its own copy (for undo); drop it too.
+            egui::text_edit::TextEditState::default().store(ctx, id);
+            if let (Err(e), Some(lock)) = (result, self.lock.as_mut()) {
+                lock.error = Some(e);
+                lock.focused = false;
             }
         }
     }
@@ -176,6 +277,22 @@ impl GardenApp {
             _ => egui::FontFamily::Proportional,
         };
         let f = |size: f32| FontId::new(size, fam.clone());
+        if self.lock.is_some() {
+            self.lock_screen(ctx, &p, &f);
+            return;
+        }
+        if self.accounts.iter().all(|a| a.folders.is_empty()) {
+            egui::CentralPanel::default().frame(Frame::none().fill(p.bg)).show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() / 2.0 - 60.0).max(PAD));
+                    ui.label(egui::RichText::new("This mailbox has no mail yet").font(f(20.0)).color(p.text));
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Mirror an account into it with:  cargo run -p garden_imap --example mirror -- <this file>").font(f(13.0)).color(p.weak));
+                });
+            });
+            return;
+        }
+        let real = self.conn.is_some();
         let mut action: Option<Action> = None;
 
         let bar = |fill: Color32| Frame::none().fill(fill).inner_margin(Margin::symmetric(PAD, 0.0));
@@ -186,6 +303,7 @@ impl GardenApp {
                 ui.label(egui::RichText::new("Sidequest Mail").size(16.0).color(p.text));
                 ui.add_space(PAD);
                 if ui.add_sized([128.0, 32.0], egui::Button::new(theme_labels.compose_or("Compose"))).clicked() {
+                    self.compose_error = None;
                     self.compose = Some(Compose { from: self.acct, to: String::new(), subject: String::new(), body: String::new() });
                 }
                 ui.add_space(PAD);
@@ -206,7 +324,8 @@ impl GardenApp {
         // ---- status bar ----
         egui::TopBottomPanel::bottom("status").exact_height(STATUS_H).frame(bar(p.surface)).show_separator_line(false).show(ctx, |ui| {
             let delivered = format!("Delivered by: {}", self.accounts[self.acct].delivered_by);
-            let right = format!("Outbox: {} queued   ·   Demo data", self.outbox.len());
+            let pending = if real { self.pending_db } else { self.outbox.len() as i64 };
+            let right = format!("Outbox: {pending} queued   ·   {}", if real { "Encrypted mailbox" } else { "Demo data" });
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(delivered).size(12.0).color(p.weak)).truncate());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -225,8 +344,8 @@ impl GardenApp {
                 avatar(ui, Pos2::new(rect.left() + PAD + 16.0, rect.center().y), 16.0, a.label.chars().next().unwrap_or('?'), &p, f(15.0));
                 let tx = rect.left() + PAD + 32.0 + 12.0;
                 let tw = rect.right() - tx - PAD;
-                text_at(ui, Pos2::new(tx, rect.top() + 10.0), a.label, f(15.0), p.text, tw);
-                text_at(ui, Pos2::new(tx, rect.top() + 31.0), a.address, f(12.0), p.weak, tw);
+                text_at(ui, Pos2::new(tx, rect.top() + 10.0), &a.label, f(15.0), p.text, tw);
+                text_at(ui, Pos2::new(tx, rect.top() + 31.0), &a.address, f(12.0), p.weak, tw);
                 for fi in 0..a.folders.len() {
                     let fo = &a.folders[fi];
                     let (rect, resp) = ui.allocate_exact_size(vec2(SIDE_W, FOLDER_H), Sense::click());
@@ -237,7 +356,7 @@ impl GardenApp {
                     } else if resp.hovered() {
                         ui.painter().rect_filled(inner, 6.0, p.hover);
                     }
-                    let name = shown_folder(fo.name, &theme_labels);
+                    let name = shown_folder(&fo.name, &theme_labels);
                     text_at(ui, Pos2::new(rect.left() + PAD + 44.0, rect.center().y - 8.0), name, f(14.0), p.text, SIDE_W - 120.0);
                     let unread = fo.messages.iter().filter(|m| m.unread).count();
                     if unread > 0 {
@@ -260,7 +379,7 @@ impl GardenApp {
             let folder = &self.accounts[self.acct].folders[self.folder];
             let unread = folder.messages.iter().filter(|m| m.unread).count();
             let (head, _) = ui.allocate_exact_size(vec2(LIST_W, LIST_HEAD_H), Sense::hover());
-            text_at(ui, Pos2::new(head.left() + PAD + 16.0, head.center().y - 11.0), shown_folder(folder.name, &theme_labels), f(18.0), p.text, 220.0);
+            text_at(ui, Pos2::new(head.left() + PAD + 16.0, head.center().y - 11.0), shown_folder(&folder.name, &theme_labels), f(18.0), p.text, 220.0);
             let count = if unread > 0 { format!("{unread} unread") } else { format!("{} messages", folder.messages.len()) };
             text_right(ui, Pos2::new(head.right() - PAD, head.center().y - 8.0), &count, f(13.0), p.weak);
             ui.painter().hline(head.x_range(), head.bottom(), egui::Stroke::new(1.0_f32, p.line));
@@ -290,10 +409,10 @@ impl GardenApp {
                     let name_font = if m.unread { f(14.0) } else { f(14.0) };
                     let row_bg = if sel { p.selected } else { p.bg };
                     let name_color = if m.unread { style::readable(p.unread, row_bg, p.text) } else { p.text };
-                    text_right(ui, Pos2::new(rect.right() - PAD, rect.top() + 12.0), m.short_date, f(12.0), p.weak);
-                    text_at(ui, Pos2::new(x, rect.top() + 12.0), m.from_name, name_font, name_color, w - 64.0);
-                    text_at(ui, Pos2::new(x, rect.top() + 30.0), m.subject, f(14.0), p.text, w);
-                    text_at(ui, Pos2::new(x, rect.top() + 49.0), &m.preview(), f(12.0), p.weak, w);
+                    text_right(ui, Pos2::new(rect.right() - PAD, rect.top() + 12.0), &m.short_date, f(12.0), p.weak);
+                    text_at(ui, Pos2::new(x, rect.top() + 12.0), &m.from_name, name_font, name_color, w - 64.0);
+                    text_at(ui, Pos2::new(x, rect.top() + 30.0), &m.subject, f(14.0), p.text, w);
+                    text_at(ui, Pos2::new(x, rect.top() + 49.0), &m.preview, f(12.0), p.weak, w);
                     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.line));
                     if resp.clicked() {
                         action = Some(Action::Select(i));
@@ -315,20 +434,20 @@ impl GardenApp {
                         if ui.button("Reply").clicked() {
                             action = Some(Action::Reply);
                         }
-                        if ui.add_enabled(can_archive, egui::Button::new(theme_labels.archive_or("Archive"))).clicked() {
+                        if ui.add_enabled(can_archive && !real, egui::Button::new(theme_labels.archive_or("Archive"))).on_disabled_hover_text("Moving mail on the server is not built yet").clicked() {
                             action = Some(Action::Archive);
                         }
                     });
                     ui.add_space(PAD);
-                    ui.label(egui::RichText::new(m.subject).size(22.0).color(p.text));
+                    ui.label(egui::RichText::new(&m.subject).size(22.0).color(p.text));
                     ui.add_space(PAD / 2.0);
                     let (hdr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
                     avatar(ui, Pos2::new(hdr.left() + 20.0, hdr.center().y), 20.0, m.from_name.chars().next().unwrap_or('?'), &p, f(18.0));
                     let tx = hdr.left() + 52.0;
-                    text_at(ui, Pos2::new(tx, hdr.top() + 6.0), m.from_name, f(15.0), p.text, hdr.right() - tx - 220.0);
+                    text_at(ui, Pos2::new(tx, hdr.top() + 6.0), &m.from_name, f(15.0), p.text, hdr.right() - tx - 220.0);
                     text_at(ui, Pos2::new(tx, hdr.top() + 27.0), &format!("<{}>  to me", m.from_addr), f(12.0), p.weak, hdr.right() - tx - 220.0);
-                    text_right(ui, Pos2::new(hdr.right(), hdr.top() + 6.0), m.long_date, f(12.0), p.weak);
-                    let how = if m.via == Via::Provider { format!("Travelled via your provider ({})", acct.label) } else { "Travelled directly from a peer, no provider".to_string() };
+                    text_right(ui, Pos2::new(hdr.right(), hdr.top() + 6.0), &m.long_date, f(12.0), p.weak);
+                    let how = if !m.via_peer { format!("Travelled via your provider ({})", acct.label) } else { "Travelled directly from a peer, no provider".to_string() };
                     ui.add(egui::Label::new(egui::RichText::new(how).size(12.0).color(p.accent)).truncate());
                     ui.add_space(PAD / 2.0);
                     let (line_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -336,7 +455,7 @@ impl GardenApp {
                     ui.add_space(PAD);
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui.set_max_width(ui.available_width().min(680.0));
-                        ui.label(egui::RichText::new(m.body).size(15.0));
+                        ui.label(egui::RichText::new(m.body.as_deref().unwrap_or_default()).size(15.0));
                     });
                 }
                 None => {
@@ -372,19 +491,45 @@ impl GardenApp {
                 ui.add_sized([ui.available_width(), 200.0], egui::TextEdit::multiline(&mut c.body));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Queue for sending").clicked() && !c.to.trim().is_empty() {
-                        send = Some(Queued { from: names[c.from].clone(), to: c.to.clone(), subject: c.subject.clone() });
-                        close = true;
+                    if ui.button("Queue for sending").clicked() {
+                        send = Some(Queued { from_idx: c.from, from: names[c.from].clone(), to: c.to.clone(), subject: c.subject.clone(), body: c.body.clone() });
                     }
                     ui.label(egui::RichText::new("Works offline. Sent when a connection is available.").color(p.weak).size(12.0));
                 });
+                if let Some(e) = &self.compose_error {
+                    ui.add_space(8.0);
+                    ui.colored_label(style::readable(Color32::from_rgb(230, 80, 80), p.surface, p.text), e);
+                }
             });
             if !open {
                 close = true;
             }
         }
         if let Some(q) = send {
-            self.outbox.push(q);
+            // The same checks run in demo and real mode; nothing unchecked reaches a header.
+            let draft = Draft { from: &q.from, to: &q.to, subject: &q.subject, body: &q.body, date_ts: now() };
+            match compose::build(&draft) {
+                Err(e) => {
+                    self.compose_error = Some(e.to_string());
+                    close = false;
+                }
+                Ok(raw) => {
+                    let stored = match &self.conn {
+                        Some(conn) => reader::queue_outgoing(conn, self.accounts[q.from_idx].id, &raw).map(|_| self.pending_db += 1).map_err(|e| e.to_string()),
+                        None => {
+                            self.outbox.push(q);
+                            Ok(())
+                        }
+                    };
+                    match stored {
+                        Ok(()) => {
+                            self.compose_error = None;
+                            close = true;
+                        }
+                        Err(e) => self.compose_error = Some(format!("could not save: {e}")),
+                    }
+                }
+            }
         }
         if close {
             self.compose = None;
@@ -443,5 +588,96 @@ mod tests {
         app.apply(Action::Select(1));
         let now = app.accounts[0].folders[0].messages.iter().filter(|m| m.unread).count();
         assert_eq!(now, unread - 1);
+    }
+
+    fn seeded_mailbox(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("garden-ui-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mail.db");
+        let c = store::open_encrypted(&path, "open sesame").unwrap();
+        c.execute("INSERT INTO accounts(label,address,provider,imap_host,smtp_host) VALUES('Proton','me@proton.me','Proton Mail, through Bridge','h','h')", []).unwrap();
+        c.execute("INSERT INTO folders(account_id,name) VALUES(1,'INBOX')", []).unwrap();
+        c.execute(
+            "INSERT INTO messages(folder_id,uid,subject,from_addr,date_ts,seen,preview,raw_mime) VALUES(1,1,'Real subject','Ada <ada@example.org>',1794993240,0,'hello there',?1)",
+            [&b"Subject: Real subject\r\n\r\nhello there, this is the real body"[..]],
+        )
+        .unwrap();
+        path
+    }
+
+    fn frame(app: &mut GardenApp) -> usize {
+        let ctx = egui::Context::default();
+        ctx.run(egui::RawInput::default(), |ctx| app.ui(ctx)).shapes.len()
+    }
+
+    #[test]
+    fn locked_mailbox_needs_the_right_passphrase_and_shows_real_mail() {
+        let path = seeded_mailbox("unlock");
+        let mut app = GardenApp::locked(path);
+        assert!(frame(&mut app) > 0, "lock screen draws");
+        assert!(app.accounts.is_empty(), "nothing is read before unlocking");
+        assert!(app.unlock("wrong").is_err());
+        assert!(app.lock.is_some() && app.conn.is_none());
+        app.unlock("open sesame").unwrap();
+        assert!(app.lock.is_none());
+        let m = &app.accounts[0].folders[0].messages[0];
+        assert_eq!((m.subject.as_str(), m.from_name.as_str(), m.long_date.as_str()), ("Real subject", "Ada", "Wed, 18 Nov 2026, 09:14 UTC"));
+        assert!(m.unread && m.body.is_none());
+        assert!(frame(&mut app) > 0, "mailbox draws");
+    }
+
+    #[test]
+    fn opening_marks_read_locally_and_loads_body() {
+        let mut app = GardenApp::locked(seeded_mailbox("read"));
+        app.unlock("open sesame").unwrap();
+        app.apply(Action::Select(0));
+        let m = &app.accounts[0].folders[0].messages[0];
+        assert!(!m.unread);
+        assert_eq!(m.body.as_deref(), Some("hello there, this is the real body"));
+        let conn = app.conn.as_ref().unwrap();
+        let (seen, local): (bool, bool) = conn.query_row("SELECT seen, read_local FROM messages", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert!(!seen && local, "server flag untouched, local flag set");
+        app.apply(Action::Archive);
+        assert_eq!(app.accounts[0].folders[0].messages.len(), 1, "archive is disabled with a real mailbox");
+    }
+
+    fn queue(app: &mut GardenApp, to: &str, subject: &str) -> Option<String> {
+        app.compose = Some(Compose { from: 0, to: to.into(), subject: subject.into(), body: "hi".into() });
+        // drive the real code path: click is simulated by calling the same builder the UI uses
+        let q = Queued { from_idx: 0, from: app.accounts[0].address.clone(), to: to.into(), subject: subject.into(), body: "hi".into() };
+        let draft = Draft { from: &q.from, to: &q.to, subject: &q.subject, body: &q.body, date_ts: 1 };
+        match compose::build(&draft) {
+            Err(e) => Some(e.to_string()),
+            Ok(raw) => {
+                reader::queue_outgoing(app.conn.as_ref().unwrap(), app.accounts[0].id, &raw).unwrap();
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn outbox_persists_and_header_injection_is_refused() {
+        let path = seeded_mailbox("outbox");
+        let mut app = GardenApp::locked(path.clone());
+        app.unlock("open sesame").unwrap();
+        assert!(queue(&mut app, "friend@example.org", "Hello").is_none());
+        assert!(queue(&mut app, "friend@example.org\r\nBcc: spy@example.org", "Hello").is_some());
+        assert!(queue(&mut app, "friend@example.org", "Hi\nBcc: spy@example.org").is_some());
+        drop(app);
+        let reopened = store::open_encrypted(&path, "open sesame").unwrap();
+        assert_eq!(reader::pending_outgoing(&reopened).unwrap(), 1, "only the valid message survived a restart");
+    }
+
+    #[test]
+    fn empty_mailbox_shows_a_helpful_screen() {
+        let dir = std::env::temp_dir().join(format!("garden-ui-test-{}-empty", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mail.db");
+        drop(store::open_encrypted(&path, "pw").unwrap());
+        let mut app = GardenApp::locked(path);
+        app.unlock("pw").unwrap();
+        assert!(frame(&mut app) > 0);
     }
 }

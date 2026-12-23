@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS messages (
   subject TEXT,
   from_addr TEXT,
   date_ts INTEGER,              -- unix seconds from the Date header, NULL if unparsable
-  seen INTEGER NOT NULL DEFAULT 0,
+  seen INTEGER NOT NULL DEFAULT 0,       -- the server's Seen flag (the mirror owns this)
+  read_local INTEGER NOT NULL DEFAULT 0, -- read in this app; the mirror never overwrites it
+  preview TEXT,
   raw_mime BLOB NOT NULL,       -- original message, never modified
   via TEXT NOT NULL DEFAULT 'provider',  -- 'provider' or 'peer'
   UNIQUE(folder_id, uid)

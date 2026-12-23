@@ -17,6 +17,10 @@ places for secrets to leak.
 | Sync is read-only: folders opened with EXAMINE, bodies fetched with BODY.PEEK, nothing changed on the server | `imap/` |
 | Self-signed certificates are accepted only for this machine (Proton Bridge); any other host is refused | `imap/`, tested |
 | Passwords never appear in debug output | `imap/`, tested |
+| The mailbox opens behind an unlock screen; nothing is read before the passphrase is accepted. The typed passphrase is wiped from our memory and from the text box's undo history after use | `ui/` |
+| Mail is shown as plain text only. HTML mail is reduced to text: scripts, styles and images are dropped, so nothing remote can load (no tracking pixels) and no script can run. Attachments are never opened or shown | `text.rs`, tested |
+| Outgoing messages are built strictly: a line break or control character in To/From/Subject is refused (no smuggled Bcc), addresses are validated, non-ASCII text is encoded properly | `compose.rs`, tested |
+| Reading a message is remembered locally only (`read_local`); the server's flags are never written | `reader.rs`, tested |
 | No account, no telemetry, no update server: there is no Sidequest server to breach | design |
 
 ## Honest limits

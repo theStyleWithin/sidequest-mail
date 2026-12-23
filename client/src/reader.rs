@@ -1,0 +1,152 @@
+//! Read side of the store: turns rows into what the interface shows. List views never load raw
+//! messages; a body is parsed only when the user opens that message.
+use crate::{dates, text};
+use mailparse::MailAddr;
+use rusqlite::{Connection, OptionalExtension, Result};
+
+pub struct MessageView {
+    /// Row id in the store; 0 for demo data.
+    pub id: i64,
+    pub from_name: String,
+    pub from_addr: String,
+    pub subject: String,
+    pub short_date: String,
+    pub long_date: String,
+    pub preview: String,
+    /// Loaded when the message is opened.
+    pub body: Option<String>,
+    pub unread: bool,
+    pub via_peer: bool,
+}
+
+pub struct FolderView {
+    pub name: String,
+    pub messages: Vec<MessageView>,
+}
+
+pub struct AccountView {
+    pub id: i64,
+    pub label: String,
+    pub address: String,
+    pub delivered_by: String,
+    pub folders: Vec<FolderView>,
+}
+
+fn sender(from: &str) -> (String, String) {
+    if let Ok(list) = mailparse::addrparse(from) {
+        match list.first() {
+            Some(MailAddr::Single(s)) => return (s.display_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| s.addr.clone()), s.addr.clone()),
+            Some(MailAddr::Group(g)) => return (g.group_name.clone(), String::new()),
+            None => {}
+        }
+    }
+    (from.to_string(), String::new())
+}
+
+pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
+    let mut accounts = Vec::new();
+    let mut st = conn.prepare("SELECT id, label, address, provider FROM accounts ORDER BY id")?;
+    let rows: Vec<(i64, String, String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_>>()?;
+    for (id, label, address, provider) in rows {
+        let mut folders = Vec::new();
+        let mut fst = conn.prepare("SELECT id, name FROM folders WHERE account_id = ?1 ORDER BY (name = 'INBOX') DESC, name")?;
+        let frows: Vec<(i64, String)> = fst.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
+        for (folder_id, name) in frows {
+            let mut mst = conn.prepare(
+                "SELECT id, subject, from_addr, date_ts, preview, (seen = 0 AND read_local = 0), via
+                 FROM messages WHERE folder_id = ?1 ORDER BY date_ts IS NULL, date_ts DESC, uid DESC",
+            )?;
+            let messages = mst
+                .query_map([folder_id], |r| {
+                    let from: String = r.get::<_, Option<String>>(2)?.unwrap_or_default();
+                    let (from_name, from_addr) = sender(&from);
+                    let ts: Option<i64> = r.get(3)?;
+                    Ok(MessageView {
+                        id: r.get(0)?,
+                        from_name,
+                        from_addr,
+                        subject: r.get::<_, Option<String>>(1)?.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "(no subject)".into()),
+                        short_date: ts.map(|t| dates::short(t, now)).unwrap_or_default(),
+                        long_date: ts.map(dates::long).unwrap_or_default(),
+                        preview: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                        body: None,
+                        unread: r.get(5)?,
+                        via_peer: r.get::<_, String>(6)? == "peer",
+                    })
+                })?
+                .collect::<Result<_>>()?;
+            folders.push(FolderView { name, messages });
+        }
+        accounts.push(AccountView { id, label, address, delivered_by: provider, folders });
+    }
+    Ok(accounts)
+}
+
+/// Parse one message into display text.
+pub fn load_body(conn: &Connection, message_id: i64) -> Result<String> {
+    let raw: Option<Vec<u8>> = conn.query_row("SELECT raw_mime FROM messages WHERE id = ?1", [message_id], |r| r.get(0)).optional()?;
+    Ok(raw.map(|r| text::body_text(&r)).unwrap_or_default())
+}
+
+/// Remember locally that a message was read. Never touches the server's flag.
+pub fn mark_read(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.execute("UPDATE messages SET read_local = 1 WHERE id = ?1", [message_id])?;
+    Ok(())
+}
+
+pub fn queue_outgoing(conn: &Connection, account_id: i64, raw: &[u8]) -> Result<i64> {
+    conn.execute("INSERT INTO outbox(account_id, raw_mime) VALUES (?1, ?2)", rusqlite::params![account_id, raw])?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn pending_outgoing(conn: &Connection) -> Result<i64> {
+    conn.query_row("SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL", [], |r| r.get(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store;
+
+    fn seeded() -> Connection {
+        let c = store::open_in_memory().unwrap();
+        c.execute("INSERT INTO accounts(label,address,provider,imap_host,smtp_host) VALUES('Proton','me@proton.me','Proton Mail, through Bridge','h','h')", []).unwrap();
+        c.execute("INSERT INTO folders(account_id,name) VALUES(1,'Archive'),(1,'INBOX')", []).unwrap();
+        let ins = "INSERT INTO messages(folder_id,uid,subject,from_addr,date_ts,seen,preview,raw_mime) VALUES(2,?1,?2,?3,?4,?5,'pv',?6)";
+        c.execute(ins, rusqlite::params![1, "Older", "Ada Lovelace <ada@example.org>", 1_794_000_000, 1, &b"Subject: Older\r\n\r\nolder body"[..]]).unwrap();
+        c.execute(ins, rusqlite::params![2, "Newer", "bare@example.org", 1_794_993_240, 0, &b"Subject: Newer\r\n\r\nnewer body"[..]]).unwrap();
+        c
+    }
+
+    #[test]
+    fn loads_accounts_newest_first_with_parsed_senders() {
+        let a = load_accounts(&seeded(), 1_795_000_000).unwrap();
+        assert_eq!(a[0].delivered_by, "Proton Mail, through Bridge");
+        assert_eq!(a[0].folders[0].name, "INBOX"); // INBOX sorts first
+        let m = &a[0].folders[0].messages;
+        assert_eq!((m[0].subject.as_str(), m[0].from_name.as_str(), m[0].from_addr.as_str()), ("Newer", "bare@example.org", "bare@example.org"));
+        assert_eq!((m[1].from_name.as_str(), m[1].from_addr.as_str()), ("Ada Lovelace", "ada@example.org"));
+        assert_eq!(m[0].long_date, "Wed, 18 Nov 2026, 09:14 UTC");
+        assert!(m[0].unread && !m[1].unread);
+        assert!(m[0].body.is_none());
+    }
+
+    #[test]
+    fn body_is_loaded_on_demand_and_read_state_is_local() {
+        let c = seeded();
+        let id = load_accounts(&c, 0).unwrap()[0].folders[0].messages[0].id;
+        assert_eq!(load_body(&c, id).unwrap(), "newer body");
+        mark_read(&c, id).unwrap();
+        assert!(!load_accounts(&c, 0).unwrap()[0].folders[0].messages[0].unread);
+        let seen: bool = c.query_row("SELECT seen FROM messages WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+        assert!(!seen, "the server's flag must stay as the server reported it");
+    }
+
+    #[test]
+    fn outgoing_messages_persist() {
+        let c = seeded();
+        assert_eq!(pending_outgoing(&c).unwrap(), 0);
+        queue_outgoing(&c, 1, b"raw").unwrap();
+        assert_eq!(pending_outgoing(&c).unwrap(), 1);
+    }
+}

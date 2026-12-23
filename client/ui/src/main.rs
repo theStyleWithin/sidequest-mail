@@ -9,7 +9,11 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Sidequest Mail", options, Box::new(|_cc| {
-            let mut app = app::GardenApp::new();
+            // GARDEN_DB=<file> opens an encrypted mailbox behind an unlock screen; otherwise demo data.
+            let mut app = match std::env::var_os("GARDEN_DB") {
+                Some(path) => app::GardenApp::locked(path.into()),
+                None => app::GardenApp::new(),
+            };
             // Optional: start in a given theme, e.g. GARDEN_THEME=fantasy-rpg
             if let Ok(id) = std::env::var("GARDEN_THEME") {
                 app.set_theme(&id);
