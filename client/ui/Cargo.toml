@@ -2,6 +2,7 @@
 name = "garden_ui"
 version = "0.1.0"
 edition = "2024"
+license-file = "../../LICENSE"
 description = "Desktop UI for the open-garden email client manager"
 
 [dependencies]

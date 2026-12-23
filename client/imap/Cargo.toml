@@ -2,6 +2,7 @@
 name = "garden_imap"
 version = "0.1.0"
 edition = "2024"
+license-file = "../../LICENSE"
 description = "IMAP transport for the mirror engine (Proton Mail Bridge, Gmail, any IMAP host)"
 
 [dependencies]

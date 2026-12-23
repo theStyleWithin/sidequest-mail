@@ -2,6 +2,7 @@
 name = "garden_core"
 version = "0.1.0"
 edition = "2024"
+license-file = "../LICENSE"
 description = "Local-first email client core: encrypted-at-rest-ready store and swappable themes"
 
 [workspace]

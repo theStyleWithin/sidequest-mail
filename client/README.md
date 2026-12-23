@@ -21,7 +21,7 @@ user-owned data, interoperable by default.
 
 1. Decide what the project actually is and fill in `docs/VISION.md`.
 2. Pick a stack and add build/test commands here.
-3. Choose a license (none added yet on purpose).
+3. License: [REE Open Source License 2.0](../LICENSE) (the dependencies keep their own licenses).
 
 ## Where your data lives
 

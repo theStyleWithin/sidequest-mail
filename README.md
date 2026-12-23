@@ -2,7 +2,7 @@
 
 > Your inbox is not a raid boss. Treat it like a side quest.
 
-No account. No telemetry. No update server. No ban. MIT.
+No account. No telemetry. No update server. No ban. [REE Open Source License 2.0](LICENSE).
 
 ---
 
