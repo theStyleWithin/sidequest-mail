@@ -84,6 +84,8 @@ pub(super) struct Online {
     pub sending: bool,
     last_poll: Option<Instant>,
     pub(super) started: bool,
+    /// A draft was saved or deleted here; the provider's Drafts folder needs to catch up.
+    pub(super) drafts_changed: bool,
     /// Accounts with a push watcher running (stop flag for each).
     watchers: HashMap<i64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Accounts whose server can't push.
@@ -99,7 +101,7 @@ pub(super) struct Online {
 impl Default for Online {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Online { on: false, key: None, tx, rx, health: HashMap::new(), signed_in: HashSet::new(), sending: false, last_poll: None, started: false, watchers: HashMap::new(), no_push: HashSet::new(), add: None, confirm_offline: None, remove_confirm: None, eject: None, note: None }
+        Online { on: false, key: None, tx, rx, health: HashMap::new(), signed_in: HashSet::new(), sending: false, last_poll: None, started: false, drafts_changed: false, watchers: HashMap::new(), no_push: HashSet::new(), add: None, confirm_offline: None, remove_confirm: None, eject: None, note: None }
     }
 }
 
@@ -370,6 +372,7 @@ impl GardenApp {
         if let Some(c) = self.compose.as_mut() {
             c.draft_id = Some(id);
         }
+        self.online.drafts_changed = true;
         self.reload_accounts();
         Ok(Some(id))
     }
@@ -417,6 +420,8 @@ impl GardenApp {
                             self.online.health.insert(account_id, Health::Fine { at: now() });
                             if s.blocked.is_some() {
                                 self.online.note = s.blocked.clone();
+                            } else if s.draft_error.is_some() {
+                                self.online.note = s.draft_error.clone();
                             }
                         }
                         Err(e) => {
@@ -493,6 +498,10 @@ impl GardenApp {
         }
         if self.online.on {
             self.start_watchers(ctx);
+            if self.online.drafts_changed && !self.online.health.values().any(|h| *h == Health::Syncing) {
+                self.online.drafts_changed = false;
+                self.sync_all(ctx);
+            }
             // With push working for every account, a slow check is only a safety net.
             let all_push = !self.online.signed_in.is_empty() && self.online.signed_in.iter().all(|id| self.online.watchers.contains_key(id) && !self.online.no_push.contains(id));
             let every = if all_push { SAFETY_POLL } else { POLL };
@@ -655,7 +664,16 @@ impl GardenApp {
                     }
                 });
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(format!("On the road map: {}.", COMING_SOON.join(", "))).size(12.0).color(p.weak));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Coming soon").strong().color(p.text));
+                ui.add_space(2.0);
+                egui::Grid::new("coming-soon").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for (name, why) in COMING_SOON {
+                        ui.add_enabled(false, egui::Button::new(*name).min_size(vec2(200.0, 24.0)));
+                        ui.add(egui::Label::new(egui::RichText::new(*why).size(12.0).color(p.weak)).wrap());
+                        ui.end_row();
+                    }
+                });
                 } else {
                     ui.label(format!("{} was imported without its password. Enter it again to go online.", add.address));
                 }

@@ -3,6 +3,7 @@
 //! Read-only by construction: folders are opened with EXAMINE and bodies fetched with BODY.PEEK,
 //! so syncing never changes anything on the server (no \Seen flags set, nothing moved or deleted).
 #![forbid(unsafe_code)]
+use garden_core::draftsync::DraftRemote;
 use garden_core::mirror::{Fetched, FolderState, MailSource};
 use imap::extensions::idle::{SetReadTimeout, WaitOutcome};
 use imap::types::Flag;
@@ -246,6 +247,8 @@ impl<T: Read + Write> MailSource for ImapSource<T> {
         Ok(names
             .iter()
             .filter(|n| !n.attributes().iter().any(|a| matches!(a, NameAttribute::NoSelect)))
+            // Drafts are handled by draft syncing, not mirrored as ordinary mail.
+            .filter(|n| !n.attributes().iter().any(|a| matches!(a, NameAttribute::Drafts)))
             .map(|n| n.name().to_string())
             .collect())
     }
@@ -275,6 +278,61 @@ impl<T: Read + Write> MailSource for ImapSource<T> {
                 Some(Fetched { uid: f.uid?, raw: f.body()?.to_vec(), seen: f.flags().iter().any(|fl| matches!(fl, Flag::Seen)) })
             })
             .collect())
+    }
+}
+
+impl<T: Read + Write> DraftRemote for ImapSource<T> {
+    type Error = ImapError;
+
+    /// The folder the server marks as Drafts (special-use), else a folder that is plainly called Drafts.
+    fn drafts_folder(&mut self) -> Result<Option<String>, ImapError> {
+        let names = self.session.list(Some(""), Some("*"))?;
+        let usable = |n: &&imap::types::Name| !n.attributes().iter().any(|a| matches!(a, NameAttribute::NoSelect));
+        if let Some(n) = names.iter().filter(usable).find(|n| n.attributes().iter().any(|a| matches!(a, NameAttribute::Drafts))) {
+            return Ok(Some(n.name().to_string()));
+        }
+        Ok(names.iter().filter(usable).map(|n| n.name().to_string()).find(|n| n.rsplit(['/', '.']).next().is_some_and(|last| last.eq_ignore_ascii_case("drafts"))))
+    }
+
+    fn state(&mut self, folder: &str) -> Result<(u32, Vec<u32>), ImapError> {
+        let mbox = self.session.select(folder)?;
+        let validity = mbox.uid_validity.ok_or_else(|| ImapError(format!("server gave no UIDVALIDITY for {folder:?}")))?;
+        let mut uids: Vec<u32> = if mbox.exists == 0 { vec![] } else { self.session.uid_search("ALL")?.into_iter().collect() };
+        uids.sort_unstable();
+        Ok((validity, uids))
+    }
+
+    fn fetch(&mut self, folder: &str, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, ImapError> {
+        if uids.is_empty() {
+            return Ok(vec![]);
+        }
+        self.session.select(folder)?;
+        let fetched = self.session.uid_fetch(uid_set(uids), "(UID BODY.PEEK[])")?;
+        Ok(fetched.iter().filter_map(|f| Some((f.uid?, f.body()?.to_vec()))).collect())
+    }
+
+    fn append(&mut self, folder: &str, raw: &[u8]) -> Result<u32, ImapError> {
+        let before: std::collections::HashSet<u32> = DraftRemote::state(self, folder)?.1.into_iter().collect();
+        let done = self.session.append(folder, raw).flag(Flag::Draft).flag(Flag::Seen).finish()?;
+        // UIDPLUS servers say which UID the copy got; otherwise find the one that is new.
+        if let Some(uid) = done.uids.as_ref().and_then(|set| set.iter().find_map(|m| match m {
+            imap_proto::UidSetMember::Uid(u) => Some(*u),
+            imap_proto::UidSetMember::UidRange(r) => Some(*r.start()),
+        })) {
+            return Ok(uid);
+        }
+        let after = DraftRemote::state(self, folder)?.1;
+        after.into_iter().filter(|u| !before.contains(u)).max().ok_or_else(|| ImapError("the server did not report where the draft was saved".into()))
+    }
+
+    fn delete(&mut self, folder: &str, uid: u32) -> Result<(), ImapError> {
+        self.session.select(folder)?;
+        self.session.uid_store(uid.to_string(), "+FLAGS (\\Deleted)")?;
+        // Only this message: UID EXPUNGE leaves anything else flagged in the folder alone.
+        if self.session.capabilities()?.has_str("UIDPLUS") {
+            self.session.uid_expunge(uid.to_string())?;
+        }
+        Ok(())
     }
 }
 

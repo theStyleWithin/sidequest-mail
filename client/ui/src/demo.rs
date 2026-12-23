@@ -20,6 +20,7 @@ fn m(from_name: &str, from_addr: &str, subject: &str, short_date: &str, long_dat
         verdict: None,
         removed: Default::default(),
         show_original: false,
+        synced: false,
     }
 }
 

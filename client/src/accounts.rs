@@ -114,14 +114,16 @@ impl fmt::Display for ProviderKind {
     }
 }
 
-/// Providers on the road map. Shown greyed out in the picker; none of them can be added yet.
-pub const COMING_SOON: &[&str] = &[
-    "Gmail with browser sign-in (OAuth)",
-    "Outlook / Microsoft 365",
-    "iCloud Mail",
-    "Fastmail",
-    "Yahoo Mail",
-    "Any other IMAP / SMTP provider",
+/// Providers on the road map: (name, why it is not here yet). Shown greyed out in the picker; none
+/// of them can be added yet.
+pub const COMING_SOON: &[(&str, &str)] = &[
+    ("Outlook / Microsoft 365", "needs Microsoft browser sign-in (OAuth); passwords no longer work for IMAP"),
+    ("Yahoo Mail", "still around; works with an app password, support is next in line"),
+    ("Tuta Mail", "still around, but it has no IMAP/SMTP: it needs its own connector, so it comes later"),
+    ("iCloud Mail", "works with an app-specific password"),
+    ("Fastmail", "works with an app password"),
+    ("Gmail with browser sign-in (OAuth)", "an alternative to app passwords"),
+    ("Any other IMAP / SMTP provider", "enter your own server settings"),
 ];
 
 /// What a worker needs to talk to one account.
@@ -332,19 +334,24 @@ pub struct DraftRow {
     pub updated_at: i64,
 }
 
-/// Save a draft (new when `id` is None). Drafts live in the encrypted mailbox on this computer;
-/// they are not copied to the provider's Drafts folder in this version.
+/// Save a draft (new when `id` is None). Drafts live in the encrypted mailbox on this computer and
+/// are copied to the provider's Drafts folder at the next sync (see `draftsync`).
 pub fn save_draft(conn: &Connection, id: Option<i64>, account_id: i64, to: &str, subject: &str, body: &str, now: i64) -> Result<i64> {
-    match id {
-        Some(id) => {
-            conn.execute("UPDATE drafts SET account_id=?2, to_addr=?3, subject=?4, body=?5, updated_at=?6 WHERE id=?1", params![id, account_id, to, subject, body, now])?;
-            Ok(id)
+    if let Some(id) = id {
+        // A different account means a different provider: forget the old provider's copy.
+        let moved: Option<i64> = conn.query_row("SELECT account_id FROM drafts WHERE id = ?1", [id], |r| r.get(0)).optional()?.filter(|a| *a != account_id);
+        if moved.is_some() {
+            queue_remote_deletion(conn, id)?;
+            conn.execute("UPDATE drafts SET remote_uid=NULL, remote_folder=NULL WHERE id=?1", [id])?;
         }
-        None => {
-            conn.execute("INSERT INTO drafts(account_id,to_addr,subject,body,updated_at) VALUES (?1,?2,?3,?4,?5)", params![account_id, to, subject, body, now])?;
-            Ok(conn.last_insert_rowid())
+        let n = conn.execute("UPDATE drafts SET account_id=?2, to_addr=?3, subject=?4, body=?5, updated_at=?6, dirty=1 WHERE id=?1", params![id, account_id, to, subject, body, now])?;
+        if n > 0 {
+            return Ok(id);
         }
+        // The draft vanished (for example it was deleted from another device): keep the text as a new one.
     }
+    conn.execute("INSERT INTO drafts(account_id,to_addr,subject,body,updated_at,dirty) VALUES (?1,?2,?3,?4,?5,1)", params![account_id, to, subject, body, now])?;
+    Ok(conn.last_insert_rowid())
 }
 
 pub fn load_draft(conn: &Connection, id: i64) -> Result<Option<DraftRow>> {
@@ -354,9 +361,25 @@ pub fn load_draft(conn: &Connection, id: i64) -> Result<Option<DraftRow>> {
     .optional()
 }
 
+/// Remember that this draft's copy at the provider must be removed at the next sync.
+fn queue_remote_deletion(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO draft_deletions(account_id, folder, uid)
+         SELECT account_id, remote_folder, remote_uid FROM drafts WHERE id = ?1 AND remote_uid IS NOT NULL AND remote_folder IS NOT NULL",
+        [id],
+    )?;
+    Ok(())
+}
+
 pub fn delete_draft(conn: &Connection, id: i64) -> Result<()> {
+    queue_remote_deletion(conn, id)?;
     conn.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
     Ok(())
+}
+
+/// Is this draft's current text also saved at the provider?
+pub fn draft_is_synced(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row("SELECT remote_uid IS NOT NULL AND dirty = 0 FROM drafts WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or(false))
 }
 
 /// A sent message is kept locally until the provider's own Sent copy arrives in the next sync.

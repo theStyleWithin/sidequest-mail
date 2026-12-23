@@ -29,6 +29,8 @@ pub struct MessageView {
     pub removed: crate::adblock::Report,
     /// The reader asked to see the message as it arrived, ads and all.
     pub show_original: bool,
+    /// For a draft: its current text is also saved in the provider's Drafts folder.
+    pub synced: bool,
 }
 
 pub struct FolderView {
@@ -104,6 +106,7 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
                         verdict: None,
                         removed: Default::default(),
                         show_original: false,
+                        synced: false,
                     })
                 })?
                 .collect::<Result<_>>()?;
@@ -113,8 +116,8 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
         if folders.is_empty() {
             folders.push(FolderView { name: "INBOX".into(), messages: Vec::new() });
         }
-        // Drafts are local, so they are listed once there are any.
-        let mut dst = conn.prepare("SELECT id, to_addr, subject, body, updated_at FROM drafts WHERE account_id = ?1 ORDER BY updated_at DESC, id DESC")?;
+        // Drafts live here (and are mirrored to the provider's Drafts folder by draftsync), listed once there are any.
+        let mut dst = conn.prepare("SELECT id, to_addr, subject, body, updated_at, (remote_uid IS NOT NULL AND dirty = 0) FROM drafts WHERE account_id = ?1 ORDER BY updated_at DESC, id DESC")?;
         let drafts = dst
             .query_map([id], |r| {
                 let (to, subject, body, ts): (String, String, String, i64) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
@@ -135,6 +138,7 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
                     verdict: None,
                     removed: Default::default(),
                     show_original: false,
+                    synced: r.get(5)?,
                 })
             })?
             .collect::<Result<Vec<_>>>()?;

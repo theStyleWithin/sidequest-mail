@@ -16,6 +16,8 @@ pub struct SyncSummary {
     /// Mail left on the server because of the person's own storage limit.
     pub deferred: usize,
     pub blocked: Option<String>,
+    /// Set when mail synced fine but the drafts could not be kept in step with the provider.
+    pub draft_error: Option<String>,
 }
 
 pub fn imap_config(c: &Credentials) -> imap::Config {
@@ -96,7 +98,7 @@ pub fn sync_with<S: MailSource>(db: &Path, key: &store::Key, account_id: i64, sr
     let mut filtered = Filtered { inner: src, kind };
     let report = mirror::sync_account_limited(&mut conn, account_id, &mut filtered, limits.as_ref()).map_err(|e| e.to_string())?;
     accounts::record_sync(&conn, account_id, &report, now).map_err(|e| e.to_string())?;
-    Ok(SyncSummary { added: report.added, removed: report.removed, deferred: report.deferred, blocked: report.blocked.map(|b| b.to_string()) })
+    Ok(SyncSummary { added: report.added, removed: report.removed, deferred: report.deferred, blocked: report.blocked.map(|b| b.to_string()), draft_error: None })
 }
 
 /// Connect to the provider and sync one account.
@@ -106,7 +108,17 @@ pub fn sync(db: &Path, key: &store::Key, account_id: i64, cap_mb: Option<u64>, k
         accounts::credentials_for(&conn, account_id).map_err(|e| e.to_string())?.ok_or("this account has no saved sign-in")?
     };
     let mut src = imap::connect(&imap_config(&creds)).map_err(|e| explain(creds.kind, "Could not connect", &e.to_string()))?;
-    sync_with(db, key, account_id, &mut src, cap_mb, keep_free_mb, now)
+    let mut summary = sync_with(db, key, account_id, &mut src, cap_mb, keep_free_mb, now)?;
+    // Drafts are kept in step afterwards. A problem here never makes the mail sync look failed.
+    summary.draft_error = sync_drafts_with(db, key, account_id, &mut src, now).err().map(|e| explain(creds.kind, "Could not sync drafts", &e));
+    Ok(summary)
+}
+
+/// Keep this account's drafts and the provider's Drafts folder in step (see `garden_core::draftsync`).
+pub fn sync_drafts_with<R: garden_core::draftsync::DraftRemote>(db: &Path, key: &store::Key, account_id: i64, remote: &mut R, now: i64) -> Result<garden_core::draftsync::DraftReport, String> {
+    let mut conn = store::open_with(db, key).map_err(|e| e.to_string())?;
+    let address = accounts::credentials_for(&conn, account_id).map_err(|e| e.to_string())?.map(|c| c.address).ok_or("this account has no saved sign-in")?;
+    garden_core::draftsync::sync_drafts(&mut conn, account_id, &address, remote, now).map_err(|e| e.to_string())
 }
 
 /// What the push watcher found.
@@ -219,7 +231,7 @@ mod tests {
     fn a_worker_syncs_through_its_own_connection_and_marks_the_account_fully_downloaded() {
         let (path, key, id) = mailbox("sync", ProviderKind::Gmail);
         let s = sync_with(&path, &key, id, &mut Fake, None, None, 1000).unwrap();
-        assert_eq!(s, SyncSummary { added: 2, removed: 0, deferred: 0, blocked: None });
+        assert_eq!(s, SyncSummary { added: 2, removed: 0, deferred: 0, blocked: None, draft_error: None });
         // The window's own connection sees what the worker wrote.
         let conn = store::open_with(&path, &key).unwrap();
         assert_eq!(accounts::downloaded(&conn, id).unwrap(), accounts::Downloaded::Complete { at: 1000 });

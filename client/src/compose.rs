@@ -92,6 +92,16 @@ fn encode_subject(s: &str) -> String {
 pub const USER_AGENT: &str = concat!("Sidequest Mail/", env!("CARGO_PKG_VERSION"));
 
 pub fn build(d: &Draft) -> Result<Vec<u8>, ComposeError> {
+    assemble(d, true)
+}
+
+/// A work-in-progress message for the provider's Drafts folder: the recipient may be empty or
+/// half typed, but the headers are still checked so nothing can be injected.
+pub fn build_draft(d: &Draft) -> Result<Vec<u8>, ComposeError> {
+    assemble(d, false)
+}
+
+fn assemble(d: &Draft, strict: bool) -> Result<Vec<u8>, ComposeError> {
     no_control(d.from, "From")?;
     no_control(d.to, "To")?;
     no_control(d.subject, "Subject")?;
@@ -99,14 +109,16 @@ pub fn build(d: &Draft) -> Result<Vec<u8>, ComposeError> {
         return Err(ComposeError::BadAddress(d.from.to_string()));
     }
     let to: Vec<&str> = d.to.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    if to.is_empty() {
-        return Err(ComposeError::NoRecipient);
-    }
-    if to.len() > 20 {
-        return Err(ComposeError::TooManyRecipients);
-    }
-    if let Some(bad) = to.iter().find(|a| !valid_address(a)) {
-        return Err(ComposeError::BadAddress((*bad).to_string()));
+    if strict {
+        if to.is_empty() {
+            return Err(ComposeError::NoRecipient);
+        }
+        if to.len() > 20 {
+            return Err(ComposeError::TooManyRecipients);
+        }
+        if let Some(bad) = to.iter().find(|a| !valid_address(a)) {
+            return Err(ComposeError::BadAddress((*bad).to_string()));
+        }
     }
     let mut id = [0u8; 12];
     getrandom::getrandom(&mut id).map_err(|_| ComposeError::Random)?;
@@ -120,11 +132,12 @@ pub fn build(d: &Draft) -> Result<Vec<u8>, ComposeError> {
         let b64 = base64(body.as_bytes());
         ("base64", b64.as_bytes().chunks(76).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("\r\n"))
     };
+    let to_header = if to.is_empty() { String::new() } else { format!("To: {}\r\n", to.join(", ")) };
 
     let msg = format!(
-        "From: {}\r\nTo: {}\r\nSubject: {}\r\nDate: {}\r\nMessage-ID: <{}@{}>\r\nUser-Agent: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: {}\r\n\r\n{}\r\n",
+        "From: {}\r\n{}Subject: {}\r\nDate: {}\r\nMessage-ID: <{}@{}>\r\nUser-Agent: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: {}\r\n\r\n{}\r\n",
         d.from.trim(),
-        to.join(", "),
+        to_header,
         encode_subject(d.subject),
         dates::rfc2822(d.date_ts),
         id,

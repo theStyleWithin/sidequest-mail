@@ -1,6 +1,7 @@
 //! Talks to a real Dovecot server. Skipped unless one is listening on 127.0.0.1:14143 (STARTTLS)
 //! and :14993 (TLS) with user `ada` / password `secret` and mail kept in the Maildir named by
 //! the DOVECOT_MAILDIR environment variable (e.g. `.../mail/ada`).
+use garden_core::draftsync::DraftRemote;
 use garden_core::mirror::MailSource;
 use garden_imap::{connect, Config, Security, Trust};
 use std::{fs, path::PathBuf, time::Duration};
@@ -35,9 +36,9 @@ fn starttls_and_implicit_tls_both_sync_and_idle_wakes_on_new_mail() {
     for (port, sec) in [(14143, Security::StartTls), (14993, Security::ImplicitTls)] {
         let mut s = connect(&cfg(port, sec)).unwrap_or_else(|e| panic!("{sec:?}: {e}"));
         assert!(s.folders().unwrap().iter().any(|f| f == "INBOX"));
-        let st = s.state("INBOX").unwrap();
+        let st = MailSource::state(&mut s, "INBOX").unwrap();
         assert!(!st.uids.is_empty());
-        let got = s.fetch("INBOX", &st.uids.iter().map(|u| u.0).collect::<Vec<_>>()).unwrap();
+        let got = MailSource::fetch(&mut s, "INBOX", &st.uids.iter().map(|u| u.0).collect::<Vec<_>>()).unwrap();
         assert!(String::from_utf8_lossy(&got[0].raw).contains("Subject: first"));
         assert!(s.supports_idle().unwrap());
     }
@@ -59,4 +60,39 @@ fn starttls_and_implicit_tls_both_sync_and_idle_wakes_on_new_mail() {
     let mut bad = cfg(14143, Security::StartTls);
     bad.password = "nope".into();
     assert!(connect(&bad).err().unwrap().0.contains("login failed"));
+}
+
+#[test]
+fn drafts_are_saved_replaced_fetched_and_removed_on_a_real_server_without_touching_mail() {
+    let Some(dir) = maildir() else {
+        eprintln!("no Dovecot test server: skipped");
+        return;
+    };
+    deliver(&dir, "1700000003.c.host", "ordinary mail");
+    let mut s = connect(&cfg(14143, Security::StartTls)).unwrap();
+    let folder = s.drafts_folder().unwrap().expect("the server marks a Drafts folder");
+    assert_eq!(folder, "Drafts");
+    // The mirror never sees the Drafts folder, so drafts are not mixed in with mail.
+    assert!(!s.folders().unwrap().iter().any(|f| f == "Drafts"), "{:?}", s.folders());
+
+    let raw = b"From: ada@example.org\r\nTo: grace@example.org\r\nSubject: Hello draft\r\nDate: Wed, 18 Nov 2026 09:14:00 +0000\r\n\r\nfirst version\r\n";
+    let (_, before) = DraftRemote::state(&mut s, &folder).unwrap();
+    let uid = s.append(&folder, raw).unwrap();
+    let (_, after) = DraftRemote::state(&mut s, &folder).unwrap();
+    assert_eq!(after.len(), before.len() + 1);
+    assert!(after.contains(&uid));
+    let got = DraftRemote::fetch(&mut s, &folder, &[uid]).unwrap();
+    assert!(String::from_utf8_lossy(&got[0].1).contains("first version"));
+
+    // Another session sees it flagged as a draft, and delete removes only that message.
+    let uid2 = s.append(&folder, raw).unwrap();
+    s.delete(&folder, uid).unwrap();
+    let (_, now) = DraftRemote::state(&mut s, &folder).unwrap();
+    assert!(!now.contains(&uid) && now.contains(&uid2), "{now:?}");
+    s.delete(&folder, uid2).unwrap();
+    assert_eq!(DraftRemote::state(&mut s, &folder).unwrap().1.len(), before.len());
+
+    // Ordinary mail was never touched.
+    let st = MailSource::state(&mut s, "INBOX").unwrap();
+    assert!(!st.uids.is_empty());
 }

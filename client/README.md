@@ -83,8 +83,18 @@ account you are looking at (Gmail or Proton) and whether it is connected.
 - **Going offline** checks that everything is downloaded. If some mail is still at the provider (for
   example your own storage limit stopped it) you are told how much, and can sync first or go offline anyway.
 - Mail carries a small **Gmail** / **Proton** tag in the list, the sidebar and the reading pane.
-- **Drafts** stay on this computer (encrypted with the rest of the mailbox) in a Drafts folder. Closing
-  the compose window keeps what you wrote. They are not copied to the provider's Drafts folder yet.
+- **Drafts** are kept on this computer (encrypted with the rest of the mailbox) and, while you are
+  online, **in step with your provider's Drafts folder in both directions**: a draft you start here
+  appears in Gmail or Proton on your other devices, one written there appears here, edits replace the
+  copy rather than piling up, and deleting or sending a draft here removes its copy there. This is the
+  only thing the app ever writes to your provider's mailbox, and it only touches the Drafts folder;
+  your other mail is never changed or deleted. Limits: drafts with attachments are left alone on the
+  server (this app can't keep them), formatting from the web editor comes in as plain text, and a draft
+  you edit here and elsewhere at the same time keeps the version from this computer.
+  Offline, changes wait and sync when you go online.
+- **Coming soon** (greyed out in "Add an account"): Outlook / Microsoft 365, Yahoo Mail, Tuta Mail
+  (it has no IMAP, so it needs its own connector), iCloud Mail, Fastmail, Gmail browser sign-in, and any
+  other IMAP/SMTP provider.
 
 Add an account in Settings > Accounts (or on the empty screen). It needs Online, because it tests the sign-in first.
 

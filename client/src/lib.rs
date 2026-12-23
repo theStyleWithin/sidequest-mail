@@ -5,6 +5,7 @@ pub use rusqlite;
 pub mod accounts;
 pub mod adblock;
 pub mod brands;
+pub mod draftsync;
 pub mod trust;
 pub mod compose;
 pub mod dates;

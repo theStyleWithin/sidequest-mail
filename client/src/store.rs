@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS drafts (
   body TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL
 );
+-- Drafts deleted here whose copy in the provider's Drafts folder still has to be removed.
+CREATE TABLE IF NOT EXISTS draft_deletions (
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  folder TEXT NOT NULL,
+  uid INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -380,6 +386,10 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("accounts", "smtp_security", "TEXT NOT NULL DEFAULT 'tls'"),
         // The scam check's verdict (see trust.rs). -1 = not checked yet; filled in by trust::backfill.
         ("messages", "risk", "INTEGER NOT NULL DEFAULT -1"),
+        // Provider-side drafts (see draftsync.rs): where this draft's copy is, and whether it changed since.
+        ("drafts", "remote_uid", "INTEGER"),
+        ("drafts", "remote_folder", "TEXT"),
+        ("drafts", "dirty", "INTEGER NOT NULL DEFAULT 1"),
     ] {
         add_column(conn, table, column, decl)?;
     }

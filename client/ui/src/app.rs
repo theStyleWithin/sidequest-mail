@@ -477,6 +477,7 @@ impl GardenApp {
             Action::DeleteDraft => {
                 if let (Some(conn), Some(m)) = (&self.conn, self.msg.and_then(|i| self.accounts[self.acct].folders[self.folder].messages.get(i)).filter(|m| m.draft)) {
                     let _ = garden_core::accounts::delete_draft(conn, m.id);
+                    self.online.drafts_changed = true;
                     self.msg = None;
                     self.reload_accounts();
                 }
@@ -1404,7 +1405,7 @@ impl GardenApp {
                     text_right(ui, Pos2::new(hdr.right(), hdr.top() + 6.0), &m.long_date, f(12.0), p.weak);
                     online::badge(ui, Pos2::new(hdr.right(), hdr.top() + 26.0), &m.source, &p, f(11.0));
                     let how = if m.draft {
-                        "Draft, saved on this computer only".to_string()
+                        if m.synced { "Draft, saved on this computer and in your provider's Drafts folder".to_string() } else { "Draft, saved on this computer (copied to your provider's Drafts folder at the next sync)".to_string() }
                     } else if !m.via_peer { format!("Travelled via your provider ({})", acct.label) } else { "Travelled directly from a peer, no provider".to_string() };
                     ui.add(egui::Label::new(egui::RichText::new(how).size(12.0).color(p.accent)).truncate());
                     ui.add_space(PAD / 2.0);

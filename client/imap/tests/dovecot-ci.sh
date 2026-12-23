@@ -34,6 +34,13 @@ userdb {
  args = username_format=%u $D/users
  default_fields = uid=$UID_ gid=$GID_ home=$D/mail/%u
 }
+namespace inbox {
+ inbox = yes
+ mailbox Drafts {
+  special_use = \\Drafts
+  auto = create
+ }
+}
 service imap-login {
  inet_listener imap {
   port = 14143
