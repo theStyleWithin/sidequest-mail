@@ -69,7 +69,7 @@ jobs:
           path: ${{ runner.temp }}/src
       - name: Unpack the source
         working-directory: .
-        run: tar -xzf "${RUNNER_TEMP}/src/source.tar.gz" -C .
+        run: cat "${RUNNER_TEMP}/src/source.tar.gz" | tar -xz -f - 
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release --locked -p garden_ui
