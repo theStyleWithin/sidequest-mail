@@ -112,6 +112,9 @@ jobs:
   publish:
     name: Attach to the release
     needs: [linux, windows]
+    defaults:
+      run:
+        working-directory: .
     # Attach whatever was built, even if the other platform failed, so a Windows problem never blocks the Linux files.
     if: ${{ !cancelled() && (needs.linux.result == 'success' || needs.windows.result == 'success') && (github.event_name == 'release' || inputs.tag != '') }}
     runs-on: ubuntu-latest
