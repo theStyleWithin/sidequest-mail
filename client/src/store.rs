@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS messages (
   uid INTEGER NOT NULL,
   subject TEXT,
   from_addr TEXT,
-  date TEXT,
+  date_ts INTEGER,              -- unix seconds from the Date header, NULL if unparsable
+  seen INTEGER NOT NULL DEFAULT 0,
   raw_mime BLOB NOT NULL,       -- original message, never modified
   via TEXT NOT NULL DEFAULT 'provider',  -- 'provider' or 'peer'
   UNIQUE(folder_id, uid)

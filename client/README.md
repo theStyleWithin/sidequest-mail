@@ -11,6 +11,7 @@ user-owned data, interoperable by default.
 
 - `docs/`  – vision, principles, decisions (see `docs/PRINCIPLES.md`)
 - `src/`   – Rust core (`store`, `theme`)
+- `imap/`  – IMAP transport and a `mirror` example command
 - `ui/`    – desktop UI (egui): accounts, folders, message list, reader, compose, theme switcher
 - `themes/` – swappable TOML themes
 - `tests/` – tests
@@ -30,3 +31,12 @@ GARDEN_THEME=fantasy-rpg cargo run -p garden_ui   # start in another theme
 
 On Linux you need the usual X11/Wayland and OpenGL libraries. The UI shows demo
 messages only; IMAP sync is not built yet.
+
+## Mirror an account (command line)
+
+```bash
+GARDEN_USER=... GARDEN_PASS=... cargo run -p garden_imap --example mirror -- mail.db
+```
+
+Defaults to Proton Mail Bridge on 127.0.0.1:1143; use `GARDEN_PROVIDER=gmail` with a Gmail
+app password. It only reads: nothing on the server is changed or marked read.

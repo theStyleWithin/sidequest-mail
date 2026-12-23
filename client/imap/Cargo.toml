@@ -1,0 +1,13 @@
+[package]
+name = "garden_imap"
+version = "0.1.0"
+edition = "2024"
+description = "IMAP transport for the mirror engine (Proton Mail Bridge, Gmail, any IMAP host)"
+
+[dependencies]
+garden_core = { path = ".." }
+imap = "2.4"
+native-tls = "0.2"
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }

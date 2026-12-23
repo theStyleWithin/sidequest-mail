@@ -52,8 +52,16 @@ milestone. Verify current provider rules before building.
   RPG, retro console, terminal hacker, cyberpunk, kawaii boba, minimalist),
   validated by tests.
 
+- `src/mirror.rs`: one-way mirror engine (UIDVALIDITY resets, incremental add/remove/flag
+  sync, batched fetch, raw MIME kept byte-for-byte), tested with a fake server.
+- `imap/`: IMAP transport. Read-only by construction (EXAMINE + BODY.PEEK). Proton Bridge profile
+  (127.0.0.1:1143, STARTTLS; self-signed certificate accepted for loopback hosts only) and Gmail app
+  password profile. Checked against a real Dovecot server over STARTTLS with a self-signed
+  certificate: first sync, no-op re-sync, server-side add/delete, wrong password.
+  Not yet tried against real Proton Mail Bridge or Gmail.
+
 ## Next step
-IMAP mirror prototype against Proton Bridge / a local test server.
+Make the UI read from the mirrored database instead of demo data, then SMTP send from the outbox.
 
 ## Original first step
 Define the SQLite schema and write a tiny IMAP-mirror prototype against a
