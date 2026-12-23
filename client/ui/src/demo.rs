@@ -16,6 +16,10 @@ fn m(from_name: &str, from_addr: &str, subject: &str, short_date: &str, long_dat
         via_peer: false,
         source: String::new(),
         draft: false,
+        risk: garden_core::trust::Level::Normal,
+        verdict: None,
+        removed: Default::default(),
+        show_original: false,
     }
 }
 

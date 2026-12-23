@@ -99,6 +99,7 @@ enum Action {
     Folder(usize, usize),
     Select(usize),
     Archive,
+    ToggleOriginal,
     Reply,
     EditDraft,
     DeleteDraft,
@@ -133,6 +134,8 @@ pub struct GardenApp {
     pw_confirm_remove: bool,
     compose_error: Option<String>,
     pending_db: i64,
+    /// Messages still waiting for their scam check (None = not looked yet).
+    risk_waiting: Option<usize>,
     acct: usize,
     folder: usize,
     msg: Option<usize>,
@@ -218,6 +221,7 @@ impl GardenApp {
             pw_confirm_remove: false,
             compose_error: None,
             pending_db: 0,
+            risk_waiting: None,
             acct: 0,
             folder: 0,
             msg: Some(0),
@@ -422,7 +426,21 @@ impl GardenApp {
                     // Opening a message: remember it as read here (never on the server) and parse its body.
                     let _ = reader::mark_read(conn, m.id);
                     if m.body.is_none() {
-                        m.body = Some(reader::load_body(conn, m.id).unwrap_or_else(|_| "(could not load this message)".into()));
+                        online::open_into(conn, m, !self.prefs.keep_ads);
+                    }
+                }
+            }
+            Action::ToggleOriginal => {
+                if let (Some(i), Some(conn)) = (self.msg, &self.conn) {
+                    let scrub_pref = !self.prefs.keep_ads;
+                    let m = &mut self.accounts[self.acct].folders[self.folder].messages[i];
+                    if !m.draft {
+                        m.show_original = !m.show_original;
+                        let removed = m.removed;
+                        online::open_into(conn, m, scrub_pref && !m.show_original);
+                        if m.show_original {
+                            m.removed = removed; // remembered, so "Hide ads again" can say what it will remove
+                        }
                     }
                 }
             }
@@ -752,6 +770,28 @@ impl GardenApp {
         egui::Window::new("Settings").anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(480.0).show(ctx, |ui| {
           egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 120.0).max(240.0)).show(ui, |ui| {
             self.accounts_section(ui, ctx, p);
+            ui.label(egui::RichText::new("Reading").strong().color(p.text));
+            ui.add_space(4.0);
+            let mut scrub = !self.prefs.keep_ads;
+            if ui.checkbox(&mut scrub, "Take ads and tracking out of messages I read").on_hover_text("Heuristic: it removes blocks labelled as ads or sponsored, ad-network links and tracking parameters. Remote images never load. The stored message is never changed; \"Show original\" is one click away.").changed() {
+                self.prefs.keep_ads = !scrub;
+                for a in &mut self.accounts {
+                    for f in &mut a.folders {
+                        for m in &mut f.messages {
+                            m.body = None;
+                            m.show_original = false;
+                        }
+                    }
+                }
+                if let (Some(i), Some(conn)) = (self.msg, &self.conn) {
+                    let m = &mut self.accounts[self.acct].folders[self.folder].messages[i];
+                    if !m.draft {
+                        online::open_into(conn, m, scrub);
+                    }
+                }
+                quotes_changed = true;
+            }
+            ui.add_space(8.0);
             ui.label(egui::RichText::new("Home quotes").strong().color(p.text));
             ui.add_space(4.0);
             let q = &mut self.prefs.quotes;
@@ -1241,8 +1281,14 @@ impl GardenApp {
                     text_at(ui, Pos2::new(x, rect.top() + 12.0), &m.from_name, name_font, name_color, w - 64.0);
                     text_at(ui, Pos2::new(x, rect.top() + 30.0), &m.subject, f(14.0), p.text, w);
                     let bw = online::badge_width(ui, &m.source, f(11.0));
-                    text_at(ui, Pos2::new(x, rect.top() + 49.0), &m.preview, f(12.0), p.weak, w - if bw > 0.0 { bw + 8.0 } else { 0.0 });
+                    let risk = online::risk_tag(m.risk);
+                    let rw = risk.map_or(0.0, |(t, _)| online::badge_width(ui, t, f(11.0)) + 6.0);
+                    let taken = bw + rw;
+                    text_at(ui, Pos2::new(x, rect.top() + 49.0), &m.preview, f(12.0), p.weak, w - if taken > 0.0 { taken + 8.0 } else { 0.0 });
                     online::badge(ui, Pos2::new(rect.right() - PAD, rect.top() + 48.0), &m.source, &p, f(11.0));
+                    if let Some((t, c)) = risk {
+                        online::badge_colored(ui, Pos2::new(rect.right() - PAD - bw - if bw > 0.0 { 6.0 } else { 0.0 }, rect.top() + 48.0), t, c, &p, f(11.0));
+                    }
                     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.line));
                     if resp.clicked() {
                         action = Some(Action::Select(i));
@@ -1292,6 +1338,32 @@ impl GardenApp {
                     } else if !m.via_peer { format!("Travelled via your provider ({})", acct.label) } else { "Travelled directly from a peer, no provider".to_string() };
                     ui.add(egui::Label::new(egui::RichText::new(how).size(12.0).color(p.accent)).truncate());
                     ui.add_space(PAD / 2.0);
+                    if let (Some(v), false) = (&m.verdict, m.draft) {
+                        if let Some((_, color)) = online::risk_tag(v.level) {
+                            let fill = p.bg.lerp_to_gamma(color, 0.16);
+                            Frame::none().fill(fill).stroke(egui::Stroke::new(1.0_f32, color)).rounding(6.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
+                                ui.set_width(ui.available_width().min(680.0) - 22.0);
+                                ui.label(egui::RichText::new(v.headline()).strong().size(14.0).color(style::readable(color, fill, p.text)));
+                                for r in v.reasons.iter().take(6) {
+                                    ui.label(egui::RichText::new(format!("•  {r}")).size(13.0).color(p.text));
+                                }
+                                if !v.reasons.is_empty() {
+                                    ui.label(egui::RichText::new("Don't click links or open attachments. To reach the company, type its website address yourself.").size(12.0).color(p.weak));
+                                }
+                            });
+                            ui.add_space(PAD / 2.0);
+                        }
+                    }
+                    if !m.draft && !self.prefs.keep_ads && (!m.removed.is_empty() || m.show_original) {
+                        ui.horizontal(|ui| {
+                            let text = if m.show_original { "Showing the message as it arrived".to_string() } else { format!("{} from this message", m.removed.summary()) };
+                            ui.label(egui::RichText::new(text).size(12.0).color(p.weak));
+                            if ui.small_button(if m.show_original { "Hide ads again" } else { "Show original" }).clicked() {
+                                action = Some(Action::ToggleOriginal);
+                            }
+                        });
+                        ui.add_space(PAD / 2.0);
+                    }
                     let (line_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
                     ui.painter().rect_filled(line_r, 0.0, p.line);
                     ui.add_space(PAD);

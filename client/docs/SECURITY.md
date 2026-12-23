@@ -59,3 +59,13 @@ Linux Secret Service), ideally backed by hardware (Secure Enclave, TPM). Then:
 - Run `cargo audit` and `cargo deny` in CI, and review every new dependency.
 - Reproducible builds and signed releases.
 - Independent review of the storage and sync code.
+
+## Scam, spoof and ad checks
+
+- `trust.rs` scores each message from the sender (name vs domain, look-alike and mixed-script domains,
+  Authentication-Results from the *topmost* header only, Reply-To), links (text vs destination, `@` tricks,
+  IPs, shorteners, brand names used as bait), wording, and attachments. Verdicts are stored as a small
+  number per message and re-worked out whenever the rules version changes.
+- `adblock.rs` removes ad-labelled blocks and tracking parameters from the displayed text only.
+- Neither fetches anything. Limits: they are heuristics, not a guarantee; a Verified tag depends on the
+  receiving provider's own SPF/DKIM/DMARC result.

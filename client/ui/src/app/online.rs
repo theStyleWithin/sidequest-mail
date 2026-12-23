@@ -105,7 +105,21 @@ pub(super) fn badge(ui: &Ui, right_top: Pos2, tag: &str, p: &Palette, font: Font
     if tag.is_empty() {
         return;
     }
-    let color = kind_color(tag);
+    badge_colored(ui, right_top, tag, kind_color(tag), p, font);
+}
+
+/// Colour and short word for the scam check's verdict in a list row. Normal mail shows nothing.
+pub(super) fn risk_tag(level: garden_core::trust::Level) -> Option<(&'static str, Color32)> {
+    use garden_core::trust::Level;
+    match level {
+        Level::Normal => None,
+        Level::Verified => Some(("Verified", Color32::from_rgb(70, 170, 100))),
+        Level::Suspicious => Some(("Careful", Color32::from_rgb(220, 150, 40))),
+        Level::Scam => Some(("Likely scam", Color32::from_rgb(215, 70, 70))),
+    }
+}
+
+pub(super) fn badge_colored(ui: &Ui, right_top: Pos2, tag: &str, color: Color32, p: &Palette, font: FontId) {
     let fill = p.bg.lerp_to_gamma(color, 0.22);
     let g = ui.painter().layout_no_wrap(tag.to_string(), font, style::readable(color, fill, p.text));
     let size = vec2(g.size().x + 14.0, 18.0);
@@ -124,6 +138,20 @@ impl Online {
     }
 }
 
+/// Open a message into its view: the text (ads taken out unless asked otherwise), what was removed,
+/// and the scam check's findings.
+pub(super) fn open_into(conn: &garden_core::rusqlite::Connection, m: &mut reader::MessageView, scrub: bool) {
+    match reader::open_message(conn, m.id, scrub) {
+        Ok(o) => {
+            m.body = Some(o.body);
+            m.removed = o.removed;
+            m.risk = o.verdict.level;
+            m.verdict = Some(o.verdict);
+        }
+        Err(_) => m.body = Some("(could not load this message)".into()),
+    }
+}
+
 impl GardenApp {
     /// Can this session talk to providers at all? Not for guests or demo data.
     pub(super) fn can_connect(&self) -> bool {
@@ -133,6 +161,10 @@ impl GardenApp {
     /// Re-read accounts and folders from the mailbox, keeping the selection where it was.
     pub(super) fn reload_accounts(&mut self) {
         let Some(conn) = &self.conn else { return };
+        // Scam checks for mail that has none yet, a few hundred at a time; more follow on later reloads.
+        if self.risk_waiting.is_none_or(|n| n > 0) {
+            self.risk_waiting = garden_core::trust::backfill(conn, 300).ok();
+        }
         let Ok(fresh) = reader::load_accounts(conn, now()) else { return };
         let keep = self.accounts.get(self.acct).map(|a| (a.id, a.folders.get(self.folder).map(|f| f.name.clone()), self.msg.and_then(|i| a.folders.get(self.folder).and_then(|f| f.messages.get(i)).map(|m| (m.id, m.draft)))));
         self.online.signed_in = conn
@@ -159,7 +191,7 @@ impl GardenApp {
                 if let (Some(i), Some(conn)) = (self.msg, &self.conn) {
                     let m = &mut self.accounts[ai].folders[self.folder].messages[i];
                     if m.body.is_none() && !m.draft {
-                        m.body = reader::load_body(conn, m.id).ok();
+                        open_into(conn, m, !self.prefs.keep_ads);
                     }
                 }
                 return;

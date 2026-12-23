@@ -167,7 +167,7 @@ pub fn sync_folder_limited<S: MailSource>(conn: &mut Connection, account_id: i64
         let mut pending = 0u64;
         for m in &fetched {
             let (subject, from, ts) = headers(&m.raw);
-            let preview = crate::text::preview(&crate::text::body_text(&m.raw));
+            let preview = crate::text::preview(&crate::text::body_text_with(&m.raw, true).0);
             let size = (m.raw.len() + preview.len() + 256) as u64 * 11 / 10; // a little for page overhead
             if let Some(l) = limits {
                 if let Err(b) = l.check(base, pending, size) {

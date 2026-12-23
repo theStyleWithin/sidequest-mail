@@ -28,18 +28,49 @@ fn collect(p: &ParsedMail, depth: usize, plain: &mut Option<String>, html: &mut 
 /// The readable text of a message: the plain-text part if there is one, otherwise the HTML part
 /// reduced to text.
 pub fn body_text(raw: &[u8]) -> String {
+    body_text_with(raw, false).0
+}
+
+/// Like [`body_text`], and with `scrub` on, ads and trackers are taken out (see `adblock`). The
+/// report says what was removed so the reader can be told.
+pub fn body_text_with(raw: &[u8], scrub: bool) -> (String, crate::adblock::Report) {
     let Ok(mail) = mailparse::parse_mail(raw) else {
-        return "(this message could not be read)".to_string();
+        return ("(this message could not be read)".to_string(), Default::default());
     };
     let (mut plain, mut html) = (None, None);
     collect(&mail, 0, &mut plain, &mut html);
+    let mut report = crate::adblock::Report::default();
     let text = match (plain, html) {
-        (Some(p), _) if !p.trim().is_empty() => p,
-        (_, Some(h)) => strip_html(&h),
+        (Some(p), _) if !p.trim().is_empty() => {
+            if scrub {
+                let (t, r) = crate::adblock::clean_text(&p);
+                report.add(r);
+                t
+            } else {
+                p
+            }
+        }
+        (_, Some(h)) => {
+            let h = if scrub {
+                let (h, r) = crate::adblock::remove_html_ads(&h);
+                report.add(r);
+                h
+            } else {
+                h
+            };
+            let t = strip_html(&h);
+            if scrub {
+                let (t, r) = crate::adblock::clean_text(&t);
+                report.add(r);
+                t
+            } else {
+                t
+            }
+        }
         (Some(p), None) => p,
         (None, None) => String::new(),
     };
-    clean(&text)
+    (clean(&text), report)
 }
 
 /// Characters that can make text read differently from how it is stored: the explicit

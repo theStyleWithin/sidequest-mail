@@ -25,6 +25,10 @@ pub struct Prefs {
     /// and the app remembers how they left the switch.
     #[serde(default)]
     pub online: bool,
+    /// Leave ads and tracking in the text shown. Off by default, so they are taken out; the stored
+    /// message is never changed either way.
+    #[serde(default)]
+    pub keep_ads: bool,
     /// The quote shown last time, so it is not repeated.
     #[serde(default)]
     pub last_quote: String,

@@ -378,6 +378,8 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("accounts", "imap_security", "TEXT NOT NULL DEFAULT 'tls'"),
         ("accounts", "smtp_port", "INTEGER NOT NULL DEFAULT 0"),
         ("accounts", "smtp_security", "TEXT NOT NULL DEFAULT 'tls'"),
+        // The scam check's verdict (see trust.rs). -1 = not checked yet; filled in by trust::backfill.
+        ("messages", "risk", "INTEGER NOT NULL DEFAULT -1"),
     ] {
         add_column(conn, table, column, decl)?;
     }

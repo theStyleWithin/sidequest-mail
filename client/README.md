@@ -95,6 +95,28 @@ Add an account in Settings > Accounts (or on the empty screen). It needs Online,
 On the road map: Gmail browser sign-in (OAuth), Outlook / Microsoft 365, iCloud, Fastmail, Yahoo,
 any IMAP/SMTP provider. Sign-in details live inside the encrypted mailbox, so they travel with a portable drive.
 
+## Scam and ad protection
+
+Every message is checked on your computer. Nothing is sent anywhere.
+
+- **Spoof and scam checker.** A warning banner (and a tag in the list: *Careful* or *Likely scam*) appears
+  when a message looks like one of the usual tricks: a sender name that claims PayPal, Amazon, your bank,
+  the IRS, a courier, a crypto wallet and about 80 other names scammers pose as, but isn't sent from that
+  company's real domain; look-alike domains (`paypa1.com`, `pаypal.com` with a foreign letter,
+  `paypal-security.com`); a link whose text says one site while it goes to another; `user@host` link
+  tricks; raw-IP and shortened links; Reply-To pointing elsewhere; requests for recovery phrases,
+  gift cards or "verify your account within 24 hours"; fake support phone numbers; and dangerous
+  attachments (`invoice.pdf.exe`, scripts, HTML files). It also reads the sender checks (SPF, DKIM, DMARC)
+  your own provider already wrote into the message: if a message says it is from a company but those checks
+  failed, that is flagged as a forgery, and one that passed is tagged **Verified**.
+- **Ad and tracker scrubber** (Settings > Reading, on by default). Blocks labelled as advertisements or
+  sponsored content, ad-network links, tracking pixels and tracking parameters (`utm_*`, `fbclid`,
+  `gclid`...) are taken out of what you read, and the message says what was removed with a *Show original*
+  button. The stored message is never changed. Remote images, scripts and iframes never load at all.
+- **Honest limits.** Both are heuristics. They catch the common cases, and they will sometimes miss a
+  new trick or flag a harmless message. A *Verified* tag means the sender's domain and its checks line up,
+  not that the content is safe. If a message pushes you to act, go to the company's website by typing it yourself.
+
 ## Eject, import and hide
 
 Modelled on Anti-Social's account tools.

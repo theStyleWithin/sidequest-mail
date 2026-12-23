@@ -2,7 +2,7 @@
 //! messages; a body is parsed only when the user opens that message.
 use crate::{dates, text};
 use mailparse::MailAddr;
-use rusqlite::{Connection, OptionalExtension, Result};
+use rusqlite::{params, Connection, OptionalExtension, Result};
 
 pub struct MessageView {
     /// Row id in the store; 0 for demo data.
@@ -21,6 +21,14 @@ pub struct MessageView {
     pub source: String,
     /// A local draft (not mail). `id` is then the draft's id.
     pub draft: bool,
+    /// The scam check's quick verdict, for the list. The full reasons come with the opened message.
+    pub risk: crate::trust::Level,
+    /// Filled in when the message is opened.
+    pub verdict: Option<crate::trust::Verdict>,
+    /// What the ad scrubber took out of the body shown.
+    pub removed: crate::adblock::Report,
+    /// The reader asked to see the message as it arrived, ads and all.
+    pub show_original: bool,
 }
 
 pub struct FolderView {
@@ -71,7 +79,7 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
         for (folder_id, name) in frows {
             let name = text::display_line(&name, 120);
             let mut mst = conn.prepare(
-                "SELECT id, subject, from_addr, date_ts, preview, (seen = 0 AND read_local = 0), via
+                "SELECT id, subject, from_addr, date_ts, preview, (seen = 0 AND read_local = 0), via, risk
                  FROM messages WHERE folder_id = ?1 ORDER BY date_ts IS NULL, date_ts DESC, uid DESC",
             )?;
             let messages = mst
@@ -92,6 +100,10 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
                         via_peer: r.get::<_, String>(6)? == "peer",
                         source: source.clone(),
                         draft: false,
+                        risk: crate::trust::Level::from_code(r.get(7)?),
+                        verdict: None,
+                        removed: Default::default(),
+                        show_original: false,
                     })
                 })?
                 .collect::<Result<_>>()?;
@@ -119,6 +131,10 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
                     via_peer: false,
                     source: source.clone(),
                     draft: true,
+                    risk: crate::trust::Level::Normal,
+                    verdict: None,
+                    removed: Default::default(),
+                    show_original: false,
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -137,6 +153,25 @@ pub fn load_body(conn: &Connection, message_id: i64) -> Result<String> {
 }
 
 /// Remember locally that a message was read. Never touches the server's flag.
+/// A message opened for reading: its text (ads taken out when `scrub` is on), what was removed, and
+/// the scam check's full findings.
+pub struct Opened {
+    pub body: String,
+    pub removed: crate::adblock::Report,
+    pub verdict: crate::trust::Verdict,
+}
+
+pub fn open_message(conn: &Connection, message_id: i64, scrub: bool) -> Result<Opened> {
+    let raw: Option<Vec<u8>> = conn.query_row("SELECT raw_mime FROM messages WHERE id = ?1", [message_id], |r| r.get(0)).optional()?;
+    let Some(raw) = raw else {
+        return Ok(Opened { body: String::new(), removed: Default::default(), verdict: crate::trust::check(b"") });
+    };
+    let (body, removed) = text::body_text_with(&raw, scrub);
+    let verdict = crate::trust::check(&raw);
+    conn.execute("UPDATE messages SET risk = ?1 WHERE id = ?2", params![verdict.level.code(), message_id])?;
+    Ok(Opened { body, removed, verdict })
+}
+
 pub fn mark_read(conn: &Connection, message_id: i64) -> Result<()> {
     conn.execute("UPDATE messages SET read_local = 1 WHERE id = ?1", [message_id])?;
     Ok(())
@@ -209,5 +244,36 @@ mod tests {
         assert_eq!(pending_outgoing(&c).unwrap(), 0);
         queue_outgoing(&c, 1, b"raw").unwrap();
         assert_eq!(pending_outgoing(&c).unwrap(), 1);
+    }
+
+    #[test]
+    fn opening_a_message_scrubs_ads_checks_the_sender_and_remembers_the_verdict() {
+        let conn = crate::store::open_in_memory().unwrap();
+        conn.execute("INSERT INTO accounts(label,address,provider,imap_host,smtp_host) VALUES('p','a@b.c','Test','h','h')", []).unwrap();
+        let a: i64 = conn.query_row("SELECT id FROM accounts", [], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO folders(account_id,name) VALUES (?1,'INBOX')", [a]).unwrap();
+        let f: i64 = conn.query_row("SELECT id FROM folders", [], |r| r.get(0)).unwrap();
+        let scam = "From: \"PayPal Security\" <help7781@gmail.com>\r\nSubject: Action needed\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Your account has been suspended. Verify your account within 24 hours.</p><div class=\"sponsored-box\">Buy pills</div><p><a href=\"https://paypal-secure-login.example.net/x?utm_source=a\">https://www.paypal.com/signin</a></p>";
+        let plain = "From: Grace <grace@example.org>\r\nSubject: Hi\r\n\r\nLunch on Friday?";
+        for (uid, raw) in [(1, scam), (2, plain)] {
+            conn.execute("INSERT INTO messages(folder_id,uid,subject,from_addr,seen,preview,raw_mime) VALUES (?1,?2,'s','f',0,'p',?3)", params![f, uid, raw.as_bytes()]).unwrap();
+        }
+        // Not checked yet: the list shows nothing, and the backfill checks them.
+        assert_eq!(crate::trust::backfill(&conn, 1).unwrap(), 1, "a batch limit leaves the rest waiting");
+        assert_eq!(crate::trust::backfill(&conn, 10).unwrap(), 0);
+        let view = &load_accounts(&conn, 0).unwrap()[0].folders[0].messages;
+        let risk = |uid_subject_has: &str| view.iter().find(|m| m.subject.contains(uid_subject_has)).map(|m| m.risk);
+        let _ = risk;
+        let levels: Vec<_> = view.iter().map(|m| m.risk).collect();
+        assert!(levels.contains(&crate::trust::Level::Scam) || levels.contains(&crate::trust::Level::Suspicious), "{levels:?}");
+        assert!(levels.contains(&crate::trust::Level::Normal));
+        let id: i64 = conn.query_row("SELECT id FROM messages WHERE uid=1", [], |r| r.get(0)).unwrap();
+        let o = open_message(&conn, id, true).unwrap();
+        assert!(!o.body.contains("Buy pills") && o.body.contains("suspended"), "{}", o.body);
+        assert_eq!(o.removed.ads, 1);
+        assert_ne!(o.verdict.level, crate::trust::Level::Normal);
+        assert!(open_message(&conn, id, false).unwrap().body.contains("Buy pills"), "show original brings it back");
+        let raw: Vec<u8> = conn.query_row("SELECT raw_mime FROM messages WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        assert!(String::from_utf8_lossy(&raw).contains("Buy pills"), "the stored message is never changed");
     }
 }
