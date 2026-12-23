@@ -17,6 +17,12 @@ see the [main README](../README.md).
 - `packaging/` – AppImage, Windows installer, AUR and Flatpak files
 - `tests/` – tests
 
+## Screenshots
+
+The pictures in the main README live in `docs/screenshots/`. They show a mailbox of invented mail made by
+`cargo run -p garden_core --example showcase_mailbox -- <dir>`; start the app with `GARDEN_DB=<dir>/mail.db`
+(it has no passphrase) and pick a theme from the top bar to retake them.
+
 ## License
 
 [REE Open Source License 2.0](../LICENSE). The dependencies keep their own licenses.
