@@ -12,6 +12,7 @@ user-owned data, interoperable by default.
 - `docs/`  – vision, principles, decisions (see `docs/PRINCIPLES.md`)
 - `src/`   – Rust core (`store`, `theme`)
 - `imap/`  – IMAP transport and a `mirror` example command
+- `smtp/`  – SMTP sending (Gmail, Proton Mail Bridge); sends exactly what the strict composer built
 - `ui/`    – desktop UI (egui): accounts, folders, message list, reader, compose, theme switcher
 - `themes/` – swappable TOML themes
 - `tests/` – tests
@@ -69,6 +70,30 @@ GARDEN_DB=mail.db cargo run -p garden_ui
 
 On Linux you need the usual X11/Wayland and OpenGL libraries. Without `GARDEN_DB` the UI shows
 demo messages. Mail is shown as plain text only.
+
+## Online and offline
+
+A switch in the top bar sets **Offline | Online**. Next to it a status chip names the provider of the
+account you are looking at (Gmail or Proton) and whether it is connected.
+
+- **Offline (the default):** nothing connects, nothing is sent. You can read everything already on
+  this computer and write drafts freely.
+- **Online:** each signed-in account syncs in the background (and about every minute), and you can
+  write and send as with any mail client. The switch is remembered, so the app starts the way you left it.
+- **Going offline** checks that everything is downloaded. If some mail is still at the provider (for
+  example your own storage limit stopped it) you are told how much, and can sync first or go offline anyway.
+- Mail carries a small **Gmail** / **Proton** tag in the list, the sidebar and the reading pane.
+- **Drafts** stay on this computer (encrypted with the rest of the mailbox) in a Drafts folder. Closing
+  the compose window keeps what you wrote. They are not copied to the provider's Drafts folder yet.
+
+Add an account in Settings > Accounts (or on the empty screen). It needs Online, because it tests the sign-in first.
+
+- **Gmail:** an app password (needs 2-Step Verification). Your Google password is never used.
+- **Proton Mail:** Proton has no public connection for other apps, so this goes through the official
+  **Proton Mail Bridge** on your computer. Paste the Bridge password, not your Proton password.
+
+On the road map: Gmail browser sign-in (OAuth), Outlook / Microsoft 365, iCloud, Fastmail, Yahoo,
+any IMAP/SMTP provider. Sign-in details live inside the encrypted mailbox, so they travel with a portable drive.
 
 ## Mirror an account (command line)
 

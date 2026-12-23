@@ -21,6 +21,10 @@ pub struct Prefs {
     /// Stop downloading mail when the drive would have less than this many MB free. `None` = don't care.
     #[serde(default)]
     pub keep_free_mb: Option<u64>,
+    /// Start in online mode. Off by default: nothing connects until the person switches online,
+    /// and the app remembers how they left the switch.
+    #[serde(default)]
+    pub online: bool,
     /// The quote shown last time, so it is not repeated.
     #[serde(default)]
     pub last_quote: String,

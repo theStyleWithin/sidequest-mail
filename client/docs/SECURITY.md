@@ -22,6 +22,8 @@ places for secrets to leak.
 | Mail is shown as plain text only. HTML mail is reduced to text: scripts, styles and images are dropped, so nothing remote can load (no tracking pixels) and no script can run. Attachments are never opened or shown | `text.rs`, tested |
 | Outgoing messages are built strictly: a line break or control character in To/From/Subject is refused (no smuggled Bcc), addresses are validated, non-ASCII text is encoded properly | `compose.rs`, tested |
 | Reading a message is remembered locally only (`read_local`); the server's flags are never written | `reader.rs`, tested |
+| Account passwords (Gmail app password, Proton Bridge password) are stored only inside the encrypted mailbox, wiped from the form's memory after use, never printed, and only ever sent to that provider. Nothing connects at all in Offline mode. Self-signed certificates are accepted only for Bridge on this computer, for sending as well as reading | `accounts.rs`, `net.rs`, `smtp/`, tested |
+| Sending: the message is checked by the strict composer first, and the recipient list is rebuilt from validated addresses, so nothing smuggled into a header reaches the mail server | `compose.rs`, `smtp/`, tested |
 | No account, no telemetry, no update server: there is no Sidequest server to breach | design |
 
 ## Honest limits
@@ -34,8 +36,11 @@ places for secrets to leak.
   example five or more random words).
 - **Your mail provider still sees your mail** (see `VISION.md`). Encryption here protects the local
   copy, not what the provider holds.
-- **Not yet built:** the no-password mode below, locking on idle, OS keyring storage for mail
-  account passwords, HTML mail sandboxing, and remote-image blocking.
+- **Sign-in details are as safe as the mailbox.** With a passphrase they are locked by it. Without
+  one (key-file mode) anyone who can read your files can read them, as they can read your mail. A
+  Gmail app password can be revoked at any time in your Google account. The OS keyring was left out on
+  purpose: it does not travel with a portable drive.
+- **Not yet built:** locking on idle, HTML mail sandboxing, and remote-image blocking.
 - The `imap` crate we use is old and has a future-compatibility warning. Plan to replace it.
 
 ## Using it without a password (planned)

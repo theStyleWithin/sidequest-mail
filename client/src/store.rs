@@ -40,6 +40,19 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS account_secrets (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  username TEXT NOT NULL,
+  secret TEXT NOT NULL          -- app password / Bridge password; the whole file is encrypted
+);
+CREATE TABLE IF NOT EXISTS drafts (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  to_addr TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -190,9 +203,32 @@ fn hex_pragma(key: &[u8; 32]) -> Zeroizing<String> {
     pragma
 }
 
+/// The mailbox key, kept in memory while the mailbox is unlocked so background workers (sync,
+/// send) can open their own connections. Wiped when dropped. Never printed or written anywhere.
+pub struct Key(Zeroizing<[u8; 32]>);
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key(<hidden>)")
+    }
+}
+
+impl Clone for Key {
+    fn clone(&self) -> Self {
+        Key(Zeroizing::new(*self.0))
+    }
+}
+
+/// Open another connection to an already-unlocked mailbox, for a worker thread.
+pub fn open_with(path: impl AsRef<Path>, key: &Key) -> Result<Connection, StoreError> {
+    open_with_key(path.as_ref(), &key.0)
+}
+
 /// Open (or create) the database with a raw 256-bit key.
 fn open_with_key(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> {
     let conn = Connection::open(path)?;
+    // Wait (up to 5 s) instead of failing when a worker and the window touch the file together.
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "key", &*hex_pragma(key))?;
     // Zero freed memory inside SQLCipher, and overwrite deleted content on disk.
     conn.pragma_update(None, "cipher_memory_security", "ON")?;
@@ -207,10 +243,16 @@ fn open_with_key(path: &Path, key: &[u8; 32]) -> Result<Connection, StoreError> 
 /// Open (or create) the encrypted store: SQLCipher (AES-256) with a key derived from the
 /// passphrase by Argon2id. The key material is wiped from memory after use.
 pub fn open_encrypted(path: impl AsRef<Path>, passphrase: &str) -> Result<Connection, StoreError> {
+    open_encrypted_keyed(path, passphrase).map(|(c, _)| c)
+}
+
+/// Like [`open_encrypted`], and also hands back the key for worker connections.
+pub fn open_encrypted_keyed(path: impl AsRef<Path>, passphrase: &str) -> Result<(Connection, Key), StoreError> {
     let path = path.as_ref();
     let salt = load_or_create_salt(path)?;
     let key = derive_key(passphrase, &salt)?;
-    open_with_key(path, &key)
+    let conn = open_with_key(path, &key)?;
+    Ok((conn, Key(key)))
 }
 
 fn random_key() -> Result<Zeroizing<[u8; 32]>, StoreError> {
@@ -236,6 +278,11 @@ fn write_keyfile(db: &Path, key: &[u8; 32]) -> Result<(), StoreError> {
 /// Open (or create) a mailbox that has no passphrase. Still encrypted on disk, but the key sits
 /// in a protected file beside it, so anyone who can read your files can open it.
 pub fn open_keyfile(path: impl AsRef<Path>) -> Result<Connection, StoreError> {
+    open_keyfile_keyed(path).map(|(c, _)| c)
+}
+
+/// Like [`open_keyfile`], and also hands back the key for worker connections.
+pub fn open_keyfile_keyed(path: impl AsRef<Path>) -> Result<(Connection, Key), StoreError> {
     let path = path.as_ref();
     let kp = keyfile_path(path);
     let key = match fs::read(&kp) {
@@ -250,11 +297,12 @@ pub fn open_keyfile(path: impl AsRef<Path>) -> Result<Connection, StoreError> {
         }
         Err(e) => return Err(e.into()),
     };
-    open_with_key(path, &key)
+    let conn = open_with_key(path, &key)?;
+    Ok((conn, Key(key)))
 }
 
 /// Give a no-passphrase mailbox a passphrase. The old key file is deleted.
-pub fn add_passphrase(conn: &Connection, db: impl AsRef<Path>, passphrase: &str) -> Result<(), StoreError> {
+pub fn add_passphrase(conn: &Connection, db: impl AsRef<Path>, passphrase: &str) -> Result<Key, StoreError> {
     let db = db.as_ref();
     if protection_of(db) != Some(Protection::KeyFile) {
         return Err(StoreError::Crypto("this mailbox already has a passphrase".into()));
@@ -266,11 +314,11 @@ pub fn add_passphrase(conn: &Connection, db: impl AsRef<Path>, passphrase: &str)
     restrict(&salt_path(db))?;
     conn.pragma_update(None, "rekey", &*hex_pragma(&key))?;
     fs::remove_file(keyfile_path(db))?;
-    Ok(())
+    Ok(Key(key))
 }
 
 /// Remove the passphrase: the mailbox moves to a random key kept in a protected file.
-pub fn remove_passphrase(conn: &Connection, db: impl AsRef<Path>) -> Result<(), StoreError> {
+pub fn remove_passphrase(conn: &Connection, db: impl AsRef<Path>) -> Result<Key, StoreError> {
     let db = db.as_ref();
     if protection_of(db) != Some(Protection::Passphrase) {
         return Err(StoreError::Crypto("this mailbox has no passphrase".into()));
@@ -279,12 +327,37 @@ pub fn remove_passphrase(conn: &Connection, db: impl AsRef<Path>) -> Result<(), 
     write_keyfile(db, &key)?;
     conn.pragma_update(None, "rekey", &*hex_pragma(&key))?;
     fs::remove_file(salt_path(db))?;
-    Ok(())
+    Ok(Key(key))
+}
+
+#[cfg(test)]
+pub(crate) fn migrate_for_tests(conn: &Connection) -> Result<()> {
+    migrate(conn)
 }
 
 fn migrate(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.execute_batch(SCHEMA)
+    conn.execute_batch(SCHEMA)?;
+    // Columns added after the first release. Each is added only if it is not there yet.
+    for (table, column, decl) in [
+        ("accounts", "kind", "TEXT NOT NULL DEFAULT 'other'"),
+        ("accounts", "imap_port", "INTEGER NOT NULL DEFAULT 0"),
+        ("accounts", "imap_security", "TEXT NOT NULL DEFAULT 'tls'"),
+        ("accounts", "smtp_port", "INTEGER NOT NULL DEFAULT 0"),
+        ("accounts", "smtp_security", "TEXT NOT NULL DEFAULT 'tls'"),
+    ] {
+        add_column(conn, table, column, decl)?;
+    }
+    Ok(())
+}
+
+fn add_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
+    let mut st = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let have = st.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<Vec<_>>>()?;
+    if !have.iter().any(|c| c == column) {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -419,5 +492,18 @@ mod tests {
         let c = open_keyfile(&p).unwrap();
         let v: String = c.query_row("SELECT value FROM settings WHERE key='display_name'", [], |r| r.get(0)).unwrap();
         assert_eq!(v, "Ada");
+    }
+
+    #[test]
+    fn changing_the_passphrase_hands_back_a_key_that_still_opens_the_mailbox() {
+        let path = tmp("rekey");
+        let (conn, key) = open_keyfile_keyed(&path).unwrap();
+        assert!(open_with(&path, &key).is_ok(), "workers can open it with the key");
+        let new_key = add_passphrase(&conn, &path, "a long passphrase").unwrap();
+        assert!(open_with(&path, &new_key).is_ok());
+        assert!(open_with(&path, &key).is_err(), "the old key no longer works");
+        let back = remove_passphrase(&conn, &path).unwrap();
+        assert!(open_with(&path, &back).is_ok() && open_with(&path, &new_key).is_err());
+        assert_eq!(format!("{key:?}"), "Key(<hidden>)");
     }
 }

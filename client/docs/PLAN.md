@@ -73,9 +73,13 @@ milestone. Verify current provider rules before building.
 - First-run "where should your data live?" screen: lists drives, flags the one the program runs from, in-app folder browser; nothing is chosen for the person. Choice remembered (relative note beside the program travels with a drive); Settings can forget it.
 - Optional storage limit (modelled on Anti-Social's, but **off by default**): cap in MB/GB/TB and/or keep-free-space guard, meter in Settings; the sync engine stops new downloads at the limit (newest first, nothing lost, provider untouched).
 
+- Online / offline mode: a top-bar switch (offline by default, remembered), a provider status chip, sign-in for Gmail (app password) and Proton Mail (through Bridge) with a "Test connection" step, background sync on worker threads, SMTP send (`smtp/`), local drafts, an "everything downloaded?" check before going offline, and a Gmail/Proton tag on every message. Sign-in details are stored inside the encrypted mailbox. Tested with a fake SMTP server and a fake mail source; **not yet tried against a real Gmail or Proton Bridge account**.
+
+## Provider road map
+Now: Gmail (app password), Proton Mail (Bridge). Next candidates, in no fixed order: Gmail with browser sign-in (OAuth), any IMAP/SMTP provider (this unlocks Fastmail, iCloud, Yahoo, Outlook with an app password), Outlook / Microsoft 365 with OAuth. Each provider is a `ProviderKind` with its server settings, help text and tag.
+
 ## Next step
-Adversarial security review of the whole path (storage, sync, parsing, compose), then SMTP send
-from the outbox, then Gmail and real Proton Bridge testing.
+Adversarial security review of the whole path (storage, sync, parsing, compose, and now sign-in storage and sending), then real Gmail and Proton Bridge testing, provider-side drafts, and IMAP IDLE instead of polling.
 
 ## Original first step
 Define the SQLite schema and write a tiny IMAP-mirror prototype against a

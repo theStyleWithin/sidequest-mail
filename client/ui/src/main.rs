@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod app;
 mod demo;
+mod net;
 mod style;
 
 fn main() -> eframe::Result {

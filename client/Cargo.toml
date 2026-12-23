@@ -5,7 +5,7 @@ edition = "2024"
 description = "Local-first email client core: encrypted-at-rest-ready store and swappable themes"
 
 [workspace]
-members = ["ui", "imap"]
+members = ["ui", "imap", "smtp"]
 
 [dependencies]
 mailparse = "0.19.0"

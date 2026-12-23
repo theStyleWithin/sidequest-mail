@@ -17,6 +17,10 @@ pub struct MessageView {
     pub body: Option<String>,
     pub unread: bool,
     pub via_peer: bool,
+    /// Which provider this came from ("Gmail", "Proton"), so mixed inboxes stay readable.
+    pub source: String,
+    /// A local draft (not mail). `id` is then the draft's id.
+    pub draft: bool,
 }
 
 pub struct FolderView {
@@ -29,6 +33,8 @@ pub struct AccountView {
     pub label: String,
     pub address: String,
     pub delivered_by: String,
+    /// "gmail", "proton" or "other".
+    pub kind: String,
     pub folders: Vec<FolderView>,
 }
 
@@ -43,11 +49,19 @@ fn sender(from: &str) -> (String, String) {
     (from.to_string(), String::new())
 }
 
+/// Name of the virtual folder that lists local drafts.
+pub const DRAFTS: &str = "Drafts";
+
+fn source_tag(kind: &str) -> String {
+    crate::accounts::ProviderKind::from_code(kind).map(|k| k.tag().to_string()).unwrap_or_default()
+}
+
 pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
     let mut accounts = Vec::new();
-    let mut st = conn.prepare("SELECT id, label, address, provider FROM accounts ORDER BY id")?;
-    let rows: Vec<(i64, String, String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_>>()?;
-    for (id, label, address, provider) in rows {
+    let mut st = conn.prepare("SELECT id, label, address, provider, kind FROM accounts ORDER BY id")?;
+    let rows: Vec<(i64, String, String, String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_>>()?;
+    for (id, label, address, provider, kind) in rows {
+        let source = source_tag(&kind);
         let mut folders = Vec::new();
         let mut fst = conn.prepare("SELECT id, name FROM folders WHERE account_id = ?1 ORDER BY (name = 'INBOX') DESC, name")?;
         let frows: Vec<(i64, String)> = fst.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
@@ -72,12 +86,42 @@ pub fn load_accounts(conn: &Connection, now: i64) -> Result<Vec<AccountView>> {
                         body: None,
                         unread: r.get(5)?,
                         via_peer: r.get::<_, String>(6)? == "peer",
+                        source: source.clone(),
+                        draft: false,
                     })
                 })?
                 .collect::<Result<_>>()?;
             folders.push(FolderView { name, messages });
         }
-        accounts.push(AccountView { id, label, address, delivered_by: provider, folders });
+        // A new account has no folders until its first sync; show an empty inbox meanwhile.
+        if folders.is_empty() {
+            folders.push(FolderView { name: "INBOX".into(), messages: Vec::new() });
+        }
+        // Drafts are local, so they are listed once there are any.
+        let mut dst = conn.prepare("SELECT id, to_addr, subject, body, updated_at FROM drafts WHERE account_id = ?1 ORDER BY updated_at DESC, id DESC")?;
+        let drafts = dst
+            .query_map([id], |r| {
+                let (to, subject, body, ts): (String, String, String, i64) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
+                Ok(MessageView {
+                    id: r.get(0)?,
+                    from_name: if to.trim().is_empty() { "(no recipient yet)".into() } else { format!("To: {to}") },
+                    from_addr: to,
+                    subject: if subject.trim().is_empty() { "(no subject)".into() } else { subject },
+                    short_date: dates::short(ts, now),
+                    long_date: dates::long(ts),
+                    preview: text::preview(&body),
+                    body: Some(body),
+                    unread: false,
+                    via_peer: false,
+                    source: source.clone(),
+                    draft: true,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        if !drafts.is_empty() {
+            folders.push(FolderView { name: DRAFTS.to_string(), messages: drafts });
+        }
+        accounts.push(AccountView { id, label, address, delivered_by: provider, kind, folders });
     }
     Ok(accounts)
 }
@@ -106,6 +150,10 @@ pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
 pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute("INSERT INTO settings(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])?;
     Ok(())
+}
+
+pub fn draft_count(conn: &Connection) -> Result<i64> {
+    conn.query_row("SELECT COUNT(*) FROM drafts", [], |r| r.get(0))
 }
 
 pub fn pending_outgoing(conn: &Connection) -> Result<i64> {

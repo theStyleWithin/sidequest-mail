@@ -107,6 +107,13 @@ pub fn connect(cfg: &Config) -> Result<ImapSource<native_tls::TlsStream<TcpStrea
     Ok(ImapSource { session })
 }
 
+/// Connect and sign in, reading nothing. Used by "Test connection" when adding an account.
+pub fn check_login(cfg: &Config) -> Result<(), ImapError> {
+    let mut source = connect(cfg)?;
+    let _ = source.session.logout();
+    Ok(())
+}
+
 fn uid_set(uids: &[u32]) -> String {
     uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }

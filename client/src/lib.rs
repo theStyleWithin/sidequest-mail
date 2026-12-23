@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub use rusqlite;
+pub mod accounts;
 pub mod compose;
 pub mod dates;
 pub mod limits;

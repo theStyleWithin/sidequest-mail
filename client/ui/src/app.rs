@@ -1,3 +1,5 @@
+mod online;
+
 use crate::demo;
 use crate::style::{self, Palette};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Frame, Layout, Margin, Pos2, Rect, Sense, TextStyle, Ui, text::LayoutJob, vec2};
@@ -26,6 +28,8 @@ const ROW_H: f32 = 72.0;
 const PAD: f32 = 16.0;
 
 struct Compose {
+    /// The draft this was opened from or last saved as.
+    draft_id: Option<i64>,
     from: usize,
     to: String,
     subject: String,
@@ -90,19 +94,13 @@ enum PwAction {
     Remove,
 }
 
-struct Queued {
-    from_idx: usize,
-    from: String,
-    to: String,
-    subject: String,
-    body: String,
-}
-
 enum Action {
     Folder(usize, usize),
     Select(usize),
     Archive,
     Reply,
+    EditDraft,
+    DeleteDraft,
 }
 
 pub struct GardenApp {
@@ -138,7 +136,7 @@ pub struct GardenApp {
     msg: Option<usize>,
     query: String,
     compose: Option<Compose>,
-    outbox: Vec<Queued>,
+    online: online::Online,
 }
 
 /// Sub-folders of `dir` (hidden ones skipped), sorted, at most 500.
@@ -223,7 +221,7 @@ impl GardenApp {
             msg: Some(0),
             query: String::new(),
             compose: None,
-            outbox: Vec::new(),
+            online: online::Online::default(),
         }
         .with_quote()
     }
@@ -335,13 +333,14 @@ impl GardenApp {
         }
     }
 
-    fn finish_open(&mut self, conn: Connection) -> Result<(), String> {
-        let accounts = reader::load_accounts(&conn, now()).map_err(|e| e.to_string())?;
-        self.pending_db = reader::pending_outgoing(&conn).unwrap_or(0);
-        self.accounts = accounts;
+    fn finish_open(&mut self, conn: Connection, key: Option<store::Key>) -> Result<(), String> {
+        reader::load_accounts(&conn, now()).map_err(|e| e.to_string())?;
+        self.accounts = Vec::new();
         self.conn = Some(conn);
+        self.online.key = key;
         self.lock = None;
         self.welcome = None;
+        self.reload_accounts();
         self.acct = self.accounts.iter().position(|a| !a.folders.is_empty()).unwrap_or(0);
         self.folder = 0;
         self.msg = None;
@@ -350,14 +349,14 @@ impl GardenApp {
 
     pub fn unlock(&mut self, pass: &str) -> Result<(), String> {
         let path = self.lock.as_ref().map(|l| l.path.clone()).ok_or("already unlocked")?;
-        let conn = store::open_encrypted(&path, pass).map_err(|e| e.to_string())?;
-        self.finish_open(conn)
+        let (conn, key) = store::open_encrypted_keyed(&path, pass).map_err(|e| e.to_string())?;
+        self.finish_open(conn, Some(key))
     }
 
     fn open_keyfile_mailbox(&mut self) -> Result<(), String> {
         let path = self.db_path.clone().ok_or("no mailbox file")?;
-        let conn = store::open_keyfile(&path).map_err(|e| e.to_string())?;
-        self.finish_open(conn)
+        let (conn, key) = store::open_keyfile_keyed(&path).map_err(|e| e.to_string())?;
+        self.finish_open(conn, Some(key))
     }
 
     /// Create a new mailbox. An empty passphrase is allowed: the person chose no passphrase.
@@ -369,18 +368,18 @@ impl GardenApp {
         if !pass.is_empty() && pass.chars().count() < 8 {
             return Err("Use at least 8 characters, or leave it empty for no passphrase.".into());
         }
-        let conn = if pass.is_empty() { store::open_keyfile(&path) } else { store::open_encrypted(&path, pass) }.map_err(|e| e.to_string())?;
+        let (conn, key) = if pass.is_empty() { store::open_keyfile_keyed(&path) } else { store::open_encrypted_keyed(&path, pass) }.map_err(|e| e.to_string())?;
         self.prefs.display_name = Some(name.to_string());
         self.prefs.sanitize();
         self.save_prefs();
-        self.finish_open(conn)
+        self.finish_open(conn, Some(key))
     }
 
     /// A guest session: an empty mailbox in memory only. Nothing is written to disk.
     pub fn open_guest(&mut self) -> Result<(), String> {
         let conn = store::open_in_memory().map_err(|e| e.to_string())?;
         self.guest = true;
-        self.finish_open(conn)
+        self.finish_open(conn, None)
     }
 
     pub fn set_theme(&mut self, id: &str) {
@@ -416,7 +415,8 @@ impl GardenApp {
                 self.msg = Some(i);
                 let m = &mut self.accounts[self.acct].folders[self.folder].messages[i];
                 m.unread = false;
-                if let Some(conn) = &self.conn {
+                // A draft's id belongs to the drafts table, and its text is already loaded.
+                if let (Some(conn), false) = (&self.conn, m.draft) {
                     // Opening a message: remember it as read here (never on the server) and parse its body.
                     let _ = reader::mark_read(conn, m.id);
                     if m.body.is_none() {
@@ -437,12 +437,26 @@ impl GardenApp {
                     }
                 }
             }
+            Action::EditDraft => {
+                if let Some(m) = self.msg.and_then(|i| self.accounts[self.acct].folders[self.folder].messages.get(i)).filter(|m| m.draft) {
+                    self.compose_error = None;
+                    self.compose = Some(Compose { draft_id: Some(m.id), from: self.acct, to: m.from_addr.clone(), subject: if m.subject == "(no subject)" { String::new() } else { m.subject.clone() }, body: m.body.clone().unwrap_or_default() });
+                }
+            }
+            Action::DeleteDraft => {
+                if let (Some(conn), Some(m)) = (&self.conn, self.msg.and_then(|i| self.accounts[self.acct].folders[self.folder].messages.get(i)).filter(|m| m.draft)) {
+                    let _ = garden_core::accounts::delete_draft(conn, m.id);
+                    self.msg = None;
+                    self.reload_accounts();
+                }
+            }
             Action::Reply => {
                 if let Some(i) = self.msg {
                     let m = &self.accounts[self.acct].folders[self.folder].messages[i];
                     let quoted: String = m.body.as_deref().unwrap_or_default().lines().map(|l| format!("> {l}\n")).collect();
                     self.compose_error = None;
                     self.compose = Some(Compose {
+                        draft_id: None,
                         from: self.acct,
                         to: m.from_addr.clone(),
                         subject: if m.subject.starts_with("Re: ") { m.subject.clone() } else { format!("Re: {}", m.subject) },
@@ -727,6 +741,7 @@ impl GardenApp {
         let protection = if self.conn.is_some() && !self.guest { self.db_path.as_deref().and_then(store::protection_of) } else { None };
         egui::Window::new("Settings").anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(480.0).show(ctx, |ui| {
           egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 120.0).max(240.0)).show(ui, |ui| {
+            self.accounts_section(ui, p);
             ui.label(egui::RichText::new("Home quotes").strong().color(p.text));
             ui.add_space(4.0);
             let q = &mut self.prefs.quotes;
@@ -940,15 +955,19 @@ impl GardenApp {
                 (Some(c), Some(path), PwAction::Add(mut pw)) => {
                     let r = store::add_passphrase(c, path, &pw);
                     pw.zeroize();
-                    r
+                    r.map(Some)
                 }
-                (Some(c), Some(path), PwAction::Remove) => store::remove_passphrase(c, path),
-                _ => Ok(()),
+                (Some(c), Some(path), PwAction::Remove) => store::remove_passphrase(c, path).map(Some),
+                _ => Ok(None),
             };
+            // The mailbox key changed; background workers need the new one.
+            if let Ok(Some(k)) = &r {
+                self.online.key = Some(k.clone());
+            }
             self.pw_new2.zeroize();
             self.pw_new2.clear();
             self.pw_msg = Some(match r {
-                Ok(()) => "Done.".into(),
+                Ok(_) => "Done.".into(),
                 Err(e) => e.to_string(),
             });
             egui::text_edit::TextEditState::default().store(ctx, egui::Id::new("pw-new"));
@@ -1020,6 +1039,7 @@ impl GardenApp {
             _ => egui::FontFamily::Proportional,
         };
         let f = |size: f32| FontId::new(size, fam.clone());
+        self.poll_online(ctx);
         if self.chooser.is_some() {
             self.chooser_screen(ctx, &p, &f);
             return;
@@ -1034,20 +1054,32 @@ impl GardenApp {
             self.settings_window(ctx, &p);
             return;
         }
-        if self.accounts.iter().all(|a| a.folders.is_empty()) {
+        if self.accounts.is_empty() {
+            let mut add = false;
             egui::CentralPanel::default().frame(Frame::none().fill(p.bg)).show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space((ui.available_height() / 2.0 - 60.0).max(PAD));
-                    ui.label(egui::RichText::new(if self.guest { "Guest session: nothing is saved" } else { "This mailbox has no mail yet" }).font(f(20.0)).color(p.text));
+                    ui.add_space((ui.available_height() / 2.0 - 80.0).max(PAD));
+                    ui.label(egui::RichText::new(if self.guest { "Guest session: nothing is saved" } else { "No accounts yet" }).font(f(20.0)).color(p.text));
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Mirror an account into it with:  cargo run -p garden_imap --example mirror -- <this file>").font(f(13.0)).color(p.weak));
+                    let hint = if self.guest { "A guest session keeps nothing, so it can't sign in to an account." } else { "Add Gmail or Proton Mail. Your mail is copied to this computer, so it also works offline." };
+                    ui.label(egui::RichText::new(hint).font(f(13.0)).color(p.weak));
                     ui.add_space(PAD);
-                    if ui.add_sized([160.0, 32.0], egui::Button::new("Settings")).clicked() {
-                        self.settings_open = true;
-                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() / 2.0 - 168.0).max(0.0));
+                        if ui.add_enabled_ui(self.can_connect(), |ui| ui.add_sized([160.0, 32.0], egui::Button::new("Add an account"))).inner.clicked() {
+                            add = true;
+                        }
+                        if ui.add_sized([160.0, 32.0], egui::Button::new("Settings")).clicked() {
+                            self.settings_open = true;
+                        }
+                    });
                 });
             });
+            if add {
+                self.open_add_account();
+            }
             self.settings_window(ctx, &p);
+            self.add_account_window(ctx, &p);
             return;
         }
         let real = self.conn.is_some();
@@ -1062,23 +1094,24 @@ impl GardenApp {
                 ui.add_space(PAD);
                 if ui.add_sized([128.0, 32.0], egui::Button::new(theme_labels.compose_or("Compose"))).clicked() {
                     self.compose_error = None;
-                    self.compose = Some(Compose { from: self.acct, to: String::new(), subject: String::new(), body: String::new() });
+                    self.compose = Some(Compose { draft_id: None, from: self.acct, to: String::new(), subject: String::new(), body: String::new() });
                 }
                 ui.add_space(PAD);
-                ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut self.query).hint_text("Search this folder").vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
+                ui.add_sized([240.0, 32.0], egui::TextEdit::singleline(&mut self.query).hint_text("Search this folder").vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_sized([96.0, 32.0], egui::Button::new("Settings")).clicked() {
                         self.settings_open = true;
                     }
                     ui.add_space(PAD / 2.0);
                     let mut chosen = self.current;
-                    egui::ComboBox::from_id_salt("theme").width(160.0).selected_text(self.themes[self.current].1.name.clone()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("theme").width(128.0).selected_text(self.themes[self.current].1.name.clone()).show_ui(ui, |ui| {
                         for (i, (_, t)) in self.themes.iter().enumerate() {
                             ui.selectable_value(&mut chosen, i, &t.name);
                         }
                     });
                     self.current = chosen;
-                    ui.label(egui::RichText::new("Theme").color(p.weak));
+                    ui.add_space(PAD / 2.0);
+                    self.mode_controls(ui, ctx, &p, &f);
                 });
             });
         });
@@ -1086,8 +1119,11 @@ impl GardenApp {
         // ---- status bar ----
         egui::TopBottomPanel::bottom("status").exact_height(STATUS_H).frame(bar(p.surface)).show_separator_line(false).show(ctx, |ui| {
             let delivered = format!("Delivered by: {}", self.accounts[self.acct].delivered_by);
-            let pending = if real { self.pending_db } else { self.outbox.len() as i64 };
-            let right = format!("Outbox: {pending} queued   ·   {}", if self.guest { "Guest (nothing saved)" } else if real { "Encrypted mailbox" } else { "Demo data" });
+            let right = format!("Drafts: {}   ·   {}", self.pending_db, if self.guest { "Guest (nothing saved)" } else if real { "Encrypted mailbox" } else { "Demo data" });
+            let delivered = match &self.online.note {
+                Some(n) => format!("{delivered}   ·   {n}"),
+                None => delivered,
+            };
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(delivered).size(12.0).color(p.weak)).truncate());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1106,7 +1142,10 @@ impl GardenApp {
                 avatar(ui, Pos2::new(rect.left() + PAD + 16.0, rect.center().y), 16.0, a.label.chars().next().unwrap_or('?'), &p, f(15.0));
                 let tx = rect.left() + PAD + 32.0 + 12.0;
                 let tw = rect.right() - tx - PAD;
-                text_at(ui, Pos2::new(tx, rect.top() + 10.0), &a.label, f(15.0), p.text, tw);
+                let tag = online::kind_tag(a);
+                let bw = online::badge_width(ui, &tag, f(11.0));
+                text_at(ui, Pos2::new(tx, rect.top() + 10.0), &a.label, f(15.0), p.text, tw - bw - 8.0);
+                online::badge(ui, Pos2::new(rect.right() - PAD, rect.top() + 10.0), &tag, &p, f(11.0));
                 text_at(ui, Pos2::new(tx, rect.top() + 31.0), &a.address, f(12.0), p.weak, tw);
                 for fi in 0..a.folders.len() {
                     let fo = &a.folders[fi];
@@ -1148,7 +1187,14 @@ impl GardenApp {
             if vis.is_empty() {
                 ui.add_space(PAD);
                 let (r, _) = ui.allocate_exact_size(vec2(LIST_W, 24.0), Sense::hover());
-                let msg = if self.query.trim().is_empty() { "Nothing here." } else { "No messages match your search." };
+                let acct_id = self.accounts[self.acct].id;
+                let msg = if !self.query.trim().is_empty() {
+                    "No messages match your search."
+                } else if self.online.signed_in.contains(&acct_id) && folder.messages.is_empty() && self.accounts[self.acct].folders.len() == 1 {
+                    if self.online.on { "Downloading your mail…" } else { "Nothing downloaded yet. Switch to Online to download it." }
+                } else {
+                    "Nothing here."
+                };
                 text_at(ui, Pos2::new(r.left() + PAD + 16.0, r.top()), msg, f(14.0), p.weak, LIST_W - 2.0 * PAD);
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1174,7 +1220,9 @@ impl GardenApp {
                     text_right(ui, Pos2::new(rect.right() - PAD, rect.top() + 12.0), &m.short_date, f(12.0), p.weak);
                     text_at(ui, Pos2::new(x, rect.top() + 12.0), &m.from_name, name_font, name_color, w - 64.0);
                     text_at(ui, Pos2::new(x, rect.top() + 30.0), &m.subject, f(14.0), p.text, w);
-                    text_at(ui, Pos2::new(x, rect.top() + 49.0), &m.preview, f(12.0), p.weak, w);
+                    let bw = online::badge_width(ui, &m.source, f(11.0));
+                    text_at(ui, Pos2::new(x, rect.top() + 49.0), &m.preview, f(12.0), p.weak, w - if bw > 0.0 { bw + 8.0 } else { 0.0 });
+                    online::badge(ui, Pos2::new(rect.right() - PAD, rect.top() + 48.0), &m.source, &p, f(11.0));
                     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.line));
                     if resp.clicked() {
                         action = Some(Action::Select(i));
@@ -1193,11 +1241,20 @@ impl GardenApp {
                 Some(m) => {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Reply").clicked() {
-                            action = Some(Action::Reply);
-                        }
-                        if ui.add_enabled(can_archive && !real, egui::Button::new(theme_labels.archive_or("Archive"))).on_disabled_hover_text("Moving mail on the server is not built yet").clicked() {
-                            action = Some(Action::Archive);
+                        if m.draft {
+                            if ui.button("Edit").clicked() {
+                                action = Some(Action::EditDraft);
+                            }
+                            if ui.button("Delete draft").clicked() {
+                                action = Some(Action::DeleteDraft);
+                            }
+                        } else {
+                            if ui.button("Reply").clicked() {
+                                action = Some(Action::Reply);
+                            }
+                            if ui.add_enabled(can_archive && !real, egui::Button::new(theme_labels.archive_or("Archive"))).on_disabled_hover_text("Moving mail on the server is not built yet").clicked() {
+                                action = Some(Action::Archive);
+                            }
                         }
                     });
                     ui.add_space(PAD);
@@ -1209,7 +1266,10 @@ impl GardenApp {
                     text_at(ui, Pos2::new(tx, hdr.top() + 6.0), &m.from_name, f(15.0), p.text, hdr.right() - tx - 220.0);
                     text_at(ui, Pos2::new(tx, hdr.top() + 27.0), &format!("<{}>  to me", m.from_addr), f(12.0), p.weak, hdr.right() - tx - 220.0);
                     text_right(ui, Pos2::new(hdr.right(), hdr.top() + 6.0), &m.long_date, f(12.0), p.weak);
-                    let how = if !m.via_peer { format!("Travelled via your provider ({})", acct.label) } else { "Travelled directly from a peer, no provider".to_string() };
+                    online::badge(ui, Pos2::new(hdr.right(), hdr.top() + 26.0), &m.source, &p, f(11.0));
+                    let how = if m.draft {
+                        "Draft, saved on this computer only".to_string()
+                    } else if !m.via_peer { format!("Travelled via your provider ({})", acct.label) } else { "Travelled directly from a peer, no provider".to_string() };
                     ui.add(egui::Label::new(egui::RichText::new(how).size(12.0).color(p.accent)).truncate());
                     ui.add_space(PAD / 2.0);
                     let (line_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -1228,78 +1288,90 @@ impl GardenApp {
         });
 
         // ---- compose window ----
-        let mut close = false;
-        let mut send: Option<Queued> = None;
+        let (mut close, mut discard, mut save_draft, mut send_now) = (false, false, false, false);
+        let (online_now, sending) = (self.online.on, self.online.sending);
         if let Some(c) = self.compose.as_mut() {
             let mut open = true;
-            let names: Vec<String> = self.accounts.iter().map(|a| a.address.to_string()).collect();
-            egui::Window::new(theme_labels.compose_or("Compose")).open(&mut open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
+            let names: Vec<String> = self.accounts.iter().map(|a| match online::kind_tag(a).as_str() {
+                "" => a.address.clone(),
+                tag => format!("{}  ({tag})", a.address),
+            }).collect();
+            let can_send = online_now && !sending && self.online.signed_in.contains(&self.accounts[c.from].id);
+            egui::Window::new(theme_labels.compose_or("Compose")).open(&mut open).collapsible(false).resizable([true, false]).min_width(420.0).default_width(560.0).show(ctx, |ui| {
+                // The fields follow the window width, so dragging its left or right edge stretches them.
+                let field_w = (ui.available_width() - 96.0).max(200.0);
                 egui::Grid::new("compose").num_columns(2).spacing([PAD, 8.0]).show(ui, |ui| {
                     ui.label("From");
-                    egui::ComboBox::from_id_salt("from").width(440.0).selected_text(names[c.from].clone()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("from").width(field_w).selected_text(names[c.from].clone()).show_ui(ui, |ui| {
                         for (i, n) in names.iter().enumerate() {
                             ui.selectable_value(&mut c.from, i, n);
                         }
                     });
                     ui.end_row();
                     ui.label("To");
-                    ui.add_sized([440.0, 32.0], egui::TextEdit::singleline(&mut c.to).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
+                    ui.add_sized([field_w, 32.0], egui::TextEdit::singleline(&mut c.to).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
                     ui.end_row();
                     ui.label("Subject");
-                    ui.add_sized([440.0, 32.0], egui::TextEdit::singleline(&mut c.subject).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
+                    ui.add_sized([field_w, 32.0], egui::TextEdit::singleline(&mut c.subject).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
                     ui.end_row();
                 });
                 ui.add_space(8.0);
                 ui.add_sized([ui.available_width(), 200.0], egui::TextEdit::multiline(&mut c.body));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Queue for sending").clicked() {
-                        send = Some(Queued { from_idx: c.from, from: names[c.from].clone(), to: c.to.clone(), subject: c.subject.clone(), body: c.body.clone() });
+                    let tip = if sending { "Sending…" } else if !online_now { "Switch to Online to send" } else { "This account has no saved sign-in" };
+                    if ui.add_enabled(can_send, egui::Button::new(if sending { "Sending…" } else { "Send" })).on_disabled_hover_text(tip).clicked() {
+                        send_now = true;
                     }
-                    ui.label(egui::RichText::new("Works offline. Sent when a connection is available.").color(p.weak).size(12.0));
+                    if ui.add_enabled(real && !sending, egui::Button::new("Save draft")).on_disabled_hover_text("Demo data keeps nothing").clicked() {
+                        save_draft = true;
+                    }
+                    if ui.add_enabled(!sending, egui::Button::new("Discard")).clicked() {
+                        discard = true;
+                    }
                 });
+                let note = if online_now { "Sends right away through the account you chose." } else { "Offline: write freely, it is saved as a draft. Switch to Online to send." };
+                ui.label(egui::RichText::new(note).color(p.weak).size(12.0));
                 if let Some(e) = &self.compose_error {
                     ui.add_space(8.0);
                     ui.colored_label(style::readable(Color32::from_rgb(230, 80, 80), p.surface, p.text), e);
                 }
             });
-            if !open {
+            if !open && !sending {
                 close = true;
             }
         }
-        if let Some(q) = send {
-            // The same checks run in demo and real mode; nothing unchecked reaches a header.
-            let draft = Draft { from: &q.from, to: &q.to, subject: &q.subject, body: &q.body, date_ts: now() };
-            match compose::build(&draft) {
-                Err(e) => {
-                    self.compose_error = Some(e.to_string());
-                    close = false;
+        if send_now {
+            self.send_compose(ctx);
+        }
+        if save_draft {
+            self.compose_error = None;
+            match self.save_compose_draft() {
+                Ok(_) => {
+                    self.online.note = Some("Draft saved on this computer.".into());
+                    close = true;
                 }
-                Ok(raw) => {
-                    let stored = match &self.conn {
-                        Some(conn) => reader::queue_outgoing(conn, self.accounts[q.from_idx].id, &raw).map(|_| self.pending_db += 1).map_err(|e| e.to_string()),
-                        None => {
-                            self.outbox.push(q);
-                            Ok(())
-                        }
-                    };
-                    match stored {
-                        Ok(()) => {
-                            self.compose_error = None;
-                            close = true;
-                        }
-                        Err(e) => self.compose_error = Some(format!("could not save: {e}")),
-                    }
-                }
+                Err(e) => self.compose_error = Some(e),
+            }
+            if self.compose_error.is_some() {
+                close = false;
             }
         }
-        if close {
+        if discard {
+            self.delete_compose_draft();
             self.compose = None;
+            self.compose_error = None;
+            close = false;
+        }
+        if close {
+            self.close_compose_keeping_draft();
         }
         if let Some(a) = action {
             self.apply(a);
         }
         self.settings_window(ctx, &p);
+        self.offline_confirm_window(ctx, &p);
+        self.add_account_window(ctx, &p);
         let _ = (TextStyle::Body, Rect::NOTHING);
     }
 }
@@ -1405,31 +1477,173 @@ mod tests {
         assert_eq!(app.accounts[0].folders[0].messages.len(), 1, "archive is disabled with a real mailbox");
     }
 
-    fn queue(app: &mut GardenApp, to: &str, subject: &str) -> Option<String> {
-        app.compose = Some(Compose { from: 0, to: to.into(), subject: subject.into(), body: "hi".into() });
-        // drive the real code path: click is simulated by calling the same builder the UI uses
-        let q = Queued { from_idx: 0, from: app.accounts[0].address.clone(), to: to.into(), subject: subject.into(), body: "hi".into() };
-        let draft = Draft { from: &q.from, to: &q.to, subject: &q.subject, body: &q.body, date_ts: 1 };
-        match compose::build(&draft) {
-            Err(e) => Some(e.to_string()),
-            Ok(raw) => {
-                reader::queue_outgoing(app.conn.as_ref().unwrap(), app.accounts[0].id, &raw).unwrap();
-                None
+    use garden_core::accounts::{self as acc, Downloaded, ProviderKind};
+
+    /// A mailbox that has one Gmail account with a sign-in and one stored message.
+    fn signed_in_mailbox(name: &str) -> GardenApp {
+        let dir = std::env::temp_dir().join(format!("garden-ui-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mail.db");
+        let c = store::open_keyfile(&path).unwrap();
+        let id = acc::add_account(&c, ProviderKind::Gmail, "ada@example.org", "", "abcd efgh ijkl mnop").unwrap();
+        c.execute("INSERT INTO folders(account_id,name) VALUES(?1,'INBOX')", [id]).unwrap();
+        c.execute(
+            "INSERT INTO messages(folder_id,uid,subject,from_addr,date_ts,seen,preview,raw_mime) VALUES(1,1,'Hello','Bob <bob@example.org>',1794993240,0,'hi',?1)",
+            [&b"Subject: Hello\r\n\r\nbody"[..]],
+        )
+        .unwrap();
+        drop(c);
+        let mut app = GardenApp::locked(path);
+        app.open_keyfile_mailbox().unwrap();
+        app
+    }
+
+    fn compose_with(app: &mut GardenApp, to: &str, subject: &str, body: &str) {
+        app.compose = Some(Compose { draft_id: None, from: 0, to: to.into(), subject: subject.into(), body: body.into() });
+    }
+
+    #[test]
+    fn it_starts_offline_and_connects_to_nothing() {
+        let mut app = signed_in_mailbox("offline-start");
+        assert!(!app.online.on);
+        assert!(app.can_connect() && app.online.signed_in.contains(&app.accounts[0].id));
+        frame(&mut app);
+        assert!(app.online.health.is_empty(), "no sync was started");
+        assert!(!app.prefs.online);
+    }
+
+    #[test]
+    fn mail_is_tagged_with_the_provider_it_came_from() {
+        let app = signed_in_mailbox("tags");
+        assert_eq!(app.accounts[0].kind, "gmail");
+        assert_eq!(app.accounts[0].folders[0].messages[0].source, "Gmail");
+        assert_eq!(online::kind_tag(&app.accounts[0]), "Gmail");
+    }
+
+    #[test]
+    fn drafts_are_written_saved_edited_and_deleted_while_offline() {
+        let mut app = signed_in_mailbox("drafts");
+        compose_with(&mut app, "friend@example.org", "Plan", "first thoughts");
+        app.save_compose_draft().unwrap();
+        let drafts = app.accounts[0].folders.iter().find(|f| f.name == reader::DRAFTS).expect("a Drafts folder appears");
+        assert_eq!((drafts.messages.len(), drafts.messages[0].subject.as_str(), drafts.messages[0].source.as_str()), (1, "Plan", "Gmail"));
+        assert_eq!(app.pending_db, 1);
+        // Closing the window keeps the work.
+        compose_with(&mut app, "", "", "half a sentence");
+        app.close_compose_keeping_draft();
+        assert_eq!(app.accounts[0].folders.iter().find(|f| f.name == reader::DRAFTS).unwrap().messages.len(), 2);
+        // Edit the first one.
+        app.acct = 0;
+        app.folder = app.accounts[0].folders.iter().position(|f| f.name == reader::DRAFTS).unwrap();
+        let idx = app.accounts[0].folders[app.folder].messages.iter().position(|m| m.subject == "Plan").unwrap();
+        app.apply(Action::Select(idx));
+        app.apply(Action::EditDraft);
+        let c = app.compose.as_mut().unwrap();
+        assert_eq!((c.to.as_str(), c.body.as_str()), ("friend@example.org", "first thoughts"));
+        c.body = "final words".into();
+        app.save_compose_draft().unwrap();
+        assert_eq!(app.accounts[0].folders[app.folder].messages.len(), 2, "updated in place, not duplicated");
+        // Delete it.
+        app.compose = None;
+        let idx = app.accounts[0].folders[app.folder].messages.iter().position(|m| m.subject == "Plan").unwrap();
+        app.apply(Action::Select(idx));
+        app.apply(Action::DeleteDraft);
+        assert_eq!(app.pending_db, 1);
+        // An empty window leaves nothing behind.
+        compose_with(&mut app, "", "", "");
+        app.close_compose_keeping_draft();
+        assert_eq!(app.pending_db, 1);
+        frame(&mut app);
+    }
+
+    #[test]
+    fn sending_needs_online_and_never_lets_a_header_through() {
+        let mut app = signed_in_mailbox("send");
+        let ctx = egui::Context::default();
+        compose_with(&mut app, "friend@example.org", "Hello", "hi");
+        app.send_compose(&ctx);
+        assert!(app.compose_error.as_deref().unwrap().contains("Online"), "{:?}", app.compose_error);
+        assert!(!app.online.sending);
+        // Pretend the switch is on without starting any network work.
+        app.online.on = true;
+        for (to, subject) in [("friend@example.org\r\nBcc: spy@example.org", "Hello"), ("friend@example.org", "Hi\nBcc: spy@example.org"), ("", "Hello"), ("not-an-address", "Hello")] {
+            compose_with(&mut app, to, subject, "hi");
+            app.compose_error = None;
+            app.send_compose(&ctx);
+            assert!(app.compose_error.is_some() && !app.online.sending, "{to:?} / {subject:?} must be refused before anything is sent");
+        }
+        assert_eq!(app.pending_db, 0, "a refused message is not even saved as a draft");
+        app.online.on = false;
+    }
+
+    #[test]
+    fn going_offline_asks_first_when_mail_is_missing() {
+        let mut app = signed_in_mailbox("confirm");
+        app.online.on = true;
+        app.request_offline();
+        let lines = app.online.confirm_offline.clone().expect("never synced, so it asks");
+        assert!(lines[0].contains("Gmail") && lines[0].contains("nothing is downloaded"), "{lines:?}");
+        assert!(app.online.on, "still online until the person decides");
+        app.online.confirm_offline = None;
+        // Partial download (for example a storage limit): tells how many are left.
+        let id = app.accounts[0].id;
+        let partial = garden_core::mirror::Report { deferred: 3, ..Default::default() };
+        acc::record_sync(app.conn.as_ref().unwrap(), id, &partial, 1).unwrap();
+        app.request_offline();
+        assert!(app.online.confirm_offline.as_ref().unwrap()[0].contains("3 messages not downloaded"));
+        app.go_offline();
+        assert!(!app.online.on && app.online.confirm_offline.is_none() && !app.prefs.online, "going offline anyway always works");
+        // Fully downloaded: no question.
+        acc::record_sync(app.conn.as_ref().unwrap(), id, &Default::default(), 2).unwrap();
+        assert_eq!(acc::downloaded(app.conn.as_ref().unwrap(), id).unwrap(), Downloaded::Complete { at: 2 });
+        app.online.on = true;
+        app.request_offline();
+        assert!(!app.online.on && app.online.confirm_offline.is_none());
+    }
+
+    #[test]
+    fn the_switch_chip_and_windows_draw_in_every_theme() {
+        let mut app = signed_in_mailbox("draw");
+        let ctx = egui::Context::default();
+        app.open_add_account();
+        for id in app.theme_ids() {
+            app.set_theme(id);
+            for on in [false, true] {
+                app.online.on = on;
+                app.online.health.insert(app.accounts[0].id, online::Health::Fine { at: 1 });
+                if let Some(a) = app.online.add.as_mut() {
+                    a.kind = Some(ProviderKind::Proton);
+                }
+                app.online.confirm_offline = if on { Some(vec!["x".into()]) } else { None };
+                let out = ctx.run(egui::RawInput::default(), |ctx| app.ui(ctx));
+                assert!(!out.shapes.is_empty(), "{id}");
+                app.online.health.clear();
             }
         }
     }
 
     #[test]
-    fn outbox_persists_and_header_injection_is_refused() {
-        let path = seeded_mailbox("outbox");
-        let mut app = GardenApp::locked(path.clone());
-        app.unlock("open sesame").unwrap();
-        assert!(queue(&mut app, "friend@example.org", "Hello").is_none());
-        assert!(queue(&mut app, "friend@example.org\r\nBcc: spy@example.org", "Hello").is_some());
-        assert!(queue(&mut app, "friend@example.org", "Hi\nBcc: spy@example.org").is_some());
-        drop(app);
-        let reopened = store::open_encrypted(&path, "open sesame").unwrap();
-        assert_eq!(reader::pending_outgoing(&reopened).unwrap(), 1, "only the valid message survived a restart");
+    fn guests_and_demo_data_cannot_go_online() {
+        let mut app = GardenApp::new();
+        assert!(!app.can_connect());
+        app.go_online(&egui::Context::default());
+        assert!(!app.online.on);
+        let mut guest = GardenApp::new();
+        guest.open_guest().unwrap();
+        assert!(!guest.can_connect());
+        guest.open_add_account();
+        assert!(guest.online.add.is_none());
+    }
+
+    #[test]
+    fn removing_an_account_deletes_its_copy_and_sign_in() {
+        let mut app = signed_in_mailbox("remove");
+        let id = app.accounts[0].id;
+        acc::remove_account(app.conn.as_ref().unwrap(), id).unwrap();
+        app.reload_accounts();
+        assert!(app.accounts.is_empty() && app.online.signed_in.is_empty());
+        frame(&mut app);
     }
 
     #[test]

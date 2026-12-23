@@ -14,6 +14,8 @@ fn m(from_name: &str, from_addr: &str, subject: &str, short_date: &str, long_dat
         body: Some(body.into()),
         unread,
         via_peer: false,
+        source: String::new(),
+        draft: false,
     }
 }
 
@@ -28,6 +30,7 @@ pub fn accounts() -> Vec<AccountView> {
             label: "Proton".into(),
             address: "you@proton.me".into(),
             delivered_by: "Proton Mail, through Proton Mail Bridge on this device".into(),
+            kind: "proton".into(),
             folders: vec![
                 folder("INBOX", vec![
                     m("Ada Lovelace", "ada@example.org", "Welcome to your side quest", "Nov 18", "Wed, 18 Nov 2026, 09:14 UTC",
@@ -50,6 +53,7 @@ pub fn accounts() -> Vec<AccountView> {
             label: "Gmail".into(),
             address: "you@gmail.com".into(),
             delivered_by: "Google (Gmail IMAP/SMTP)".into(),
+            kind: "gmail".into(),
             folders: vec![
                 folder("INBOX", vec![
                     m("Weekly Digest", "news@example.com", "Five things worth reading", "Nov 18", "Wed, 18 Nov 2026, 06:00 UTC",
