@@ -1,10 +1,12 @@
-# Builds the installable packages when a version tag (v0.1.0, ...) is pushed, and attaches them to a
-# DRAFT GitHub release for the maintainer to review and publish. Nothing is uploaded anywhere else.
+# Builds the installable packages when you publish a release (Releases page > Draft a new release >
+# Publish) and attaches them to that same release. Nothing is uploaded anywhere else.
+#
+# IMPORTANT: this file must exist in the commit that gets tagged. Tag a commit on a branch that
+# contains it (merge to main first, or tag the branch carrying it), or no build will run.
 name: release
 on:
-  push:
-    tags: ['v*']
-  workflow_dispatch:
+  release:
+    types: [published]
 permissions:
   contents: write
 defaults:
@@ -68,16 +70,15 @@ jobs:
   publish:
     name: Draft release
     needs: [linux, windows]
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
-      - name: Create the draft release
+      - name: Attach the files to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" out/* --repo "${{ github.repository }}" --draft --title "Sidequest Mail ${{ github.ref_name }}" \
-            --notes "Linux: AppImage (chmod +x, run) or tarball. Windows: setup exe or portable exe/zip. Checksums are attached. The Windows builds are new and untested on real machines: please report problems."
+          TAG="${{ github.ref_name }}"
+          gh release upload "$TAG" out/* --repo "${{ github.repository }}" --clobber

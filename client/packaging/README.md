@@ -19,8 +19,12 @@ packaging/linux/build-binary.sh     # needs Docker; builds against glibc 2.27
 packaging/linux/build-appimage.sh   # writes dist/*.AppImage, dist/*.tar.gz, dist/SHA256SUMS-linux
 ```
 
-Windows files are built by the `release` workflow when a `v*` tag is pushed. It creates a **draft** GitHub
-release with everything attached; the maintainer reviews and publishes it.
+All release files are built by the `release` workflow when a release is **published** on GitHub. It attaches
+the AppImage, tarball, Windows files and checksums to that same release. To release: make sure the commit you
+tag contains `.github/workflows/release.yml` (merge to `main` first), then Releases > Draft a new release,
+create the tag `v<version>` on that branch, and Publish. Watch the Actions tab; the files appear on the release
+when the jobs finish. If the Windows job fails, the Linux files are still not attached (the publish step waits
+for both), so fix and re-run the workflow from the Actions tab.
 
 ## Handing off to the AUR
 
