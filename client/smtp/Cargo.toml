@@ -1,0 +1,11 @@
+[package]
+name = "garden_smtp"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../LICENSE"
+description = "SMTP sending for Sidequest Mail (Gmail, Proton Mail Bridge)"
+
+[dependencies]
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "native-tls", "builder"] }
+native-tls = "0.2"
+zeroize = "1"

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sidequest Mail
+GenericName=Email Client
+Comment=A private, offline-first email client for Proton Mail and Gmail
+Exec=sidequest-mail
+Icon=io.github.theStyleWithin.SidequestMail
+Terminal=false
+Categories=Network;Email;
+Keywords=email;mail;proton;gmail;privacy;imap;
+StartupWMClass=io.github.theStyleWithin.SidequestMail

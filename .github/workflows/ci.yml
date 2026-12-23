@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # New security advisories appear all the time; re-check the dependencies every week even if
+    # nobody touched the code.
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: client
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspace: client
+      - name: Build and test
+        run: cargo test --workspace --locked
+
+  imap-server:
+    # Runs the IMAP code against a real Dovecot server. Pinned to Ubuntu 24.04 because it ships
+    # Dovecot 2.3, the version the test's config is written for (newer Ubuntu has Dovecot 2.4, whose
+    # config format is different).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspace: client
+      - name: Install Dovecot
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dovecot-imapd openssl
+          dovecot --version
+      - name: Test against a real IMAP server
+        run: bash imap/tests/dovecot-ci.sh
+
+  audit:
+    # Fails when a dependency has a known security hole (RustSec advisory database).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit

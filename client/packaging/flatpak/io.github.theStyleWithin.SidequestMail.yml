@@ -1,0 +1,39 @@
+# Flatpak manifest for Flathub. Hand-off package: not submitted anywhere.
+# Build locally:  flatpak-builder --user --install --force-clean build-dir io.github.theStyleWithin.SidequestMail.yml
+# Before submitting to Flathub: make sure the git tag below exists, and regenerate cargo-sources.json
+# from the tagged Cargo.lock:  python3 flatpak-cargo-generator.py ../../Cargo.lock -o cargo-sources.json
+app-id: io.github.theStyleWithin.SidequestMail
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: sidequest-mail
+finish-args:
+  - --share=network        # talks to your mail provider (IMAP/SMTP), nothing else
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --device=dri
+  # No filesystem access on purpose: the mailbox lives in the app's own sandboxed data folder.
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/sidequest-mail/cargo
+modules:
+  - name: sidequest-mail
+    buildsystem: simple
+    build-commands:
+      - cd client && cargo --offline fetch --manifest-path Cargo.toml --locked
+      - cd client && cargo --offline build --release --locked -p garden_ui
+      - install -Dm755 client/target/release/sidequest-mail /app/bin/sidequest-mail
+      - install -Dm644 client/packaging/linux/io.github.theStyleWithin.SidequestMail.desktop /app/share/applications/io.github.theStyleWithin.SidequestMail.desktop
+      - install -Dm644 client/packaging/linux/io.github.theStyleWithin.SidequestMail.metainfo.xml /app/share/metainfo/io.github.theStyleWithin.SidequestMail.metainfo.xml
+      - install -Dm644 client/packaging/assets/sidequest-mail-256.png /app/share/icons/hicolor/256x256/apps/io.github.theStyleWithin.SidequestMail.png
+      - install -Dm644 client/packaging/assets/sidequest-mail.svg /app/share/icons/hicolor/scalable/apps/io.github.theStyleWithin.SidequestMail.svg
+      - install -Dm644 LICENSE /app/share/licenses/io.github.theStyleWithin.SidequestMail/LICENSE
+    sources:
+      - type: git
+        url: https://github.com/theStyleWithin/sidequest-mail.git
+        tag: v0.1.0
+      - cargo-sources.json

@@ -1,0 +1,14 @@
+[package]
+name = "garden_imap"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../LICENSE"
+description = "IMAP transport for the mirror engine (Proton Mail Bridge, Gmail, any IMAP host)"
+
+[dependencies]
+garden_core = { path = ".." }
+imap = "3.0.0-alpha.15"
+native-tls = "0.2"
+imap-proto = "0.16"
+zeroize = "1"
+
