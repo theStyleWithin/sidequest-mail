@@ -14,6 +14,33 @@ Licensed under the [REE Open Source License 2.0](LICENSE).
 > providers, but **not yet against real Gmail or Proton Mail accounts**. Expect rough edges, keep your
 > real mail at your provider (the app never deletes it), and please report what you find.
 
+## See it
+
+*Screenshots of the real app (Synthwave theme) with invented mail: nobody real, nothing sent anywhere.*
+
+![The scam checker warning about a fake PayPal message, with a Verified tag on a real receipt](client/docs/screenshots/scam-warning.png)
+
+<table>
+<tr>
+<td width="50%"><img src="client/docs/screenshots/ad-scrubber.png" alt="A newsletter with its ad and tracker removed, and a Show original button"><br><sub><b>Ad and tracker scrubber.</b> It says what it removed, and one click shows the original.</sub></td>
+<td width="50%"><img src="client/docs/screenshots/compose.png" alt="The compose window, saved as a draft while offline"><br><sub><b>Offline compose.</b> Write freely; it's kept as a draft until you go online.</sub></td>
+</tr>
+<tr>
+<td colspan="2"><img src="client/docs/screenshots/settings.png" alt="Settings: accounts with Hide, Eject, Sign in again and Remove; reading options"><br><sub><b>Settings.</b> Hide, eject or remove an account; turn the scrubber on or off.</sub></td>
+</tr>
+</table>
+
+### Seven themes
+
+Same app, seven looks. Pick one from the top bar. Full-size shots: [Synthwave](client/docs/screenshots/themes/synthwave.png),
+[Fantasy RPG](client/docs/screenshots/themes/fantasy-rpg.png), [Retro Console](client/docs/screenshots/themes/retro-console.png),
+[Terminal Hacker](client/docs/screenshots/themes/terminal-hacker.png), [Cyberpunk](client/docs/screenshots/themes/cyberpunk.png),
+[Kawaii Boba Tea](client/docs/screenshots/themes/kawaii-boba-tea.png), [Minimalist](client/docs/screenshots/themes/minimalist.png).
+
+![Synthwave, Fantasy RPG, Retro Console, Terminal Hacker, Cyberpunk, Kawaii Boba Tea and Minimalist themes](client/docs/screenshots/themes-gallery.png)
+
+Even the folder names change with the theme (Fantasy RPG calls the inbox the *Quest Log*).
+
 ## What it does today
 
 - **Your mail, on your machine.** Mail is mirrored into one encrypted file (SQLCipher). Add a
