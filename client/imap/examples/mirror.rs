@@ -1,11 +1,11 @@
 //! Mirror one account into a local SQLite file and print what changed.
 //!
-//!   GARDEN_USER=... GARDEN_PASS=... cargo run -p garden_imap --example mirror -- mail.db
+//!   GARDEN_USER=... GARDEN_PASS=... GARDEN_DB_PASSPHRASE=... cargo run -p garden_imap --example mirror -- mail.db
 //!
 //! GARDEN_PROVIDER=gmail uses imap.gmail.com with an app password; the default is Proton Mail
 //! Bridge on 127.0.0.1:1143. GARDEN_HOST / GARDEN_PORT override the server (development only:
 //! the real app will keep credentials in the OS keyring, not in environment variables).
-use garden_core::{mirror, store};
+use garden_core::{mirror, rusqlite, store};
 use garden_imap::{Config, connect};
 
 fn need(k: &str) -> String {
@@ -26,7 +26,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.port = p.parse()?;
     }
     let path = std::env::args().nth(1).unwrap_or_else(|| "mirror.db".into());
-    let mut conn = store::open(&path)?;
+    // Mail is always stored encrypted. The passphrase protects the file at rest.
+    let mut conn = store::open_encrypted(&path, &need("GARDEN_DB_PASSPHRASE"))?;
     let provider = if gmail { "Google (Gmail IMAP)" } else { "Proton Mail, through Proton Mail Bridge" };
     conn.execute(
         "INSERT OR IGNORE INTO accounts(label, address, provider, imap_host, smtp_host) VALUES (?1, ?2, ?3, ?4, ?4)",

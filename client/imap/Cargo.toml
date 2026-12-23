@@ -9,5 +9,3 @@ garden_core = { path = ".." }
 imap = "2.4"
 native-tls = "0.2"
 
-[dev-dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }

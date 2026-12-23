@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod app;
 mod demo;
 mod style;

@@ -35,8 +35,11 @@ messages only; IMAP sync is not built yet.
 ## Mirror an account (command line)
 
 ```bash
-GARDEN_USER=... GARDEN_PASS=... cargo run -p garden_imap --example mirror -- mail.db
+GARDEN_USER=... GARDEN_PASS=... GARDEN_DB_PASSPHRASE=... cargo run -p garden_imap --example mirror -- mail.db
 ```
 
 Defaults to Proton Mail Bridge on 127.0.0.1:1143; use `GARDEN_PROVIDER=gmail` with a Gmail
 app password. It only reads: nothing on the server is changed or marked read.
+
+Mail is always stored encrypted; see [docs/SECURITY.md](docs/SECURITY.md) for the security model
+and its honest limits.

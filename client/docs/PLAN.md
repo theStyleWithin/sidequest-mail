@@ -42,7 +42,8 @@ milestone. Verify current provider rules before building.
   localhost, no OAuth), then Gmail with an app password, then Gmail OAuth.
   Proton needs a paid plan and Bridge running.
 - **Current provider, OS, mailbox size** (drives sync edge cases).
-- **Key storage:** OS keychain vs passphrase-derived key.
+- **Key storage:** DECIDED for now: passphrase (Argon2id) in the encrypted store. An optional
+  no-password mode using the OS keyring is planned; see `SECURITY.md`.
 - **Gmail/Microsoft OAuth:** which milestone, and whether a public release will go through provider verification.
 - **License and name** (sidequest-mail is MIT).
 
@@ -59,6 +60,8 @@ milestone. Verify current provider rules before building.
   password profile. Checked against a real Dovecot server over STARTTLS with a self-signed
   certificate: first sync, no-op re-sync, server-side add/delete, wrong password.
   Not yet tried against real Proton Mail Bridge or Gmail.
+
+- `src/store.rs`: encrypted store (SQLCipher + Argon2id), owner-only files. See `docs/SECURITY.md`.
 
 ## Next step
 Make the UI read from the mirrored database instead of demo data, then SMTP send from the outbox.

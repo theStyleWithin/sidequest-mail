@@ -2,6 +2,7 @@
 //!
 //! Read-only by construction: folders are opened with EXAMINE and bodies fetched with BODY.PEEK,
 //! so syncing never changes anything on the server (no \Seen flags set, nothing moved or deleted).
+#![forbid(unsafe_code)]
 use garden_core::mirror::{Fetched, FolderState, MailSource};
 use imap::types::Flag;
 use native_tls::TlsConnector;
