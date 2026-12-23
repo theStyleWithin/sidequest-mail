@@ -45,7 +45,7 @@ milestone. Verify current provider rules before building.
 - **Key storage:** DECIDED for now: passphrase (Argon2id) in the encrypted store. An optional
   no-password mode using the OS keyring is planned; see `SECURITY.md`.
 - **Gmail/Microsoft OAuth:** which milestone, and whether a public release will go through provider verification.
-- **License and name** (sidequest-mail is MIT).
+- **License and name** (sidequest-mail uses the REE Open Source License 2.0, see LICENSE).
 
 ## Done so far
 - `src/store.rs`: SQLite schema with tests.
