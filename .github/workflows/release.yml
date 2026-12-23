@@ -7,6 +7,14 @@ name: release
 on:
   release:
     types: [published]
+  # Re-run or test from the Actions tab without making a new release. Leave "tag" empty to just build
+  # (nothing is attached anywhere); give an existing release tag to build the chosen branch and attach.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to attach the files to (empty = build only)'
+        required: false
+        default: ''
 permissions:
   contents: write
 defaults:
@@ -75,8 +83,10 @@ jobs:
             client/dist/SHA256SUMS-windows
 
   publish:
-    name: Draft release
+    name: Attach to the release
     needs: [linux, windows]
+    # Attach whatever was built, even if the other platform failed, so a Windows problem never blocks the Linux files.
+    if: ${{ !cancelled() && (needs.linux.result == 'success' || needs.windows.result == 'success') && (github.event_name == 'release' || inputs.tag != '') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -86,6 +96,7 @@ jobs:
       - name: Attach the files to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.ref_name }}"
+          ls -la out
           gh release upload "$TAG" out/* --repo "${{ github.repository }}" --clobber
