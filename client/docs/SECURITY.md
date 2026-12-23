@@ -18,6 +18,7 @@ places for secrets to leak.
 | Self-signed certificates are accepted only for this machine (Proton Bridge); any other host is refused | `imap/`, tested |
 | Passwords never appear in debug output | `imap/`, tested |
 | The mailbox opens behind an unlock screen; nothing is read before the passphrase is accepted. The typed passphrase is wiped from our memory and from the text box's undo history after use | `ui/` |
+| The passphrase is **optional**. Without one, the mailbox is still encrypted on disk, but its random key sits in a protected file (`<mailbox>.key`, owner-only) next to it, so it opens without a prompt. That protects against a lost disk image or a stray copy of the database, **not** against someone using your logged-in computer account. Add or remove a passphrase any time in Settings. A guest session lives in memory only and writes nothing | `store.rs`, tested |
 | Mail is shown as plain text only. HTML mail is reduced to text: scripts, styles and images are dropped, so nothing remote can load (no tracking pixels) and no script can run. Attachments are never opened or shown | `text.rs`, tested |
 | Outgoing messages are built strictly: a line break or control character in To/From/Subject is refused (no smuggled Bcc), addresses are validated, non-ASCII text is encoded properly | `compose.rs`, tested |
 | Reading a message is remembered locally only (`read_local`); the server's flags are never written | `reader.rs`, tested |

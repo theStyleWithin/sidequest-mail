@@ -68,6 +68,8 @@ milestone. Verify current provider rules before building.
   to encrypted file to UI, including a hostile HTML newsletter and an attachment.
   Without `GARDEN_DB` it shows demo data.
 
+- Welcome screen: a quote, create-or-open, optional passphrase, "Continue as guest" (in memory, nothing saved), and Settings with quote management (categories, your own quotes, show another) plus add/remove passphrase. The quote engine is copied from the author's Sudo Make Art; the author's own sayings are credited to Sidequest Mail.
+
 ## Next step
 Adversarial security review of the whole path (storage, sync, parsing, compose), then SMTP send
 from the outbox, then Gmail and real Proton Bridge testing.

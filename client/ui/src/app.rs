@@ -2,9 +2,11 @@ use crate::demo;
 use crate::style::{self, Palette};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Frame, Layout, Margin, Pos2, Rect, Sense, TextStyle, Ui, text::LayoutJob, vec2};
 use garden_core::compose::{self, Draft};
+use garden_core::prefs::{self, Prefs};
+use garden_core::quotes::{self, Quote};
 use garden_core::reader::{self, AccountView};
 use garden_core::rusqlite::Connection;
-use garden_core::store;
+use garden_core::store::{self, Protection};
 use garden_core::theme::{BUILTIN, Labels, Theme};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,6 +38,21 @@ struct LockState {
     focused: bool,
 }
 
+/// First screen for a mailbox that has no passphrase (or does not exist yet).
+struct Welcome {
+    /// A mailbox already exists here (so this is "open", not "create").
+    exists: bool,
+    name: String,
+    pass: String,
+    pass2: String,
+    error: Option<String>,
+}
+
+enum PwAction {
+    Add(String),
+    Remove,
+}
+
 struct Queued {
     from_idx: usize,
     from: String,
@@ -58,6 +75,19 @@ pub struct GardenApp {
     accounts: Vec<AccountView>,
     conn: Option<Connection>,
     lock: Option<LockState>,
+    welcome: Option<Welcome>,
+    db_path: Option<PathBuf>,
+    guest: bool,
+    prefs: Prefs,
+    prefs_path: Option<PathBuf>,
+    quote: Option<Quote>,
+    settings_open: bool,
+    q_text: String,
+    q_by: String,
+    pw_new: String,
+    pw_new2: String,
+    pw_msg: Option<String>,
+    pw_confirm_remove: bool,
     compose_error: Option<String>,
     pending_db: i64,
     acct: usize,
@@ -114,6 +144,19 @@ impl GardenApp {
             accounts: demo::accounts(),
             conn: None,
             lock: None,
+            welcome: None,
+            db_path: None,
+            guest: false,
+            prefs: Prefs::default(),
+            prefs_path: None,
+            quote: None,
+            settings_open: false,
+            q_text: String::new(),
+            q_by: String::new(),
+            pw_new: String::new(),
+            pw_new2: String::new(),
+            pw_msg: None,
+            pw_confirm_remove: false,
             compose_error: None,
             pending_db: 0,
             acct: 0,
@@ -123,29 +166,101 @@ impl GardenApp {
             compose: None,
             outbox: Vec::new(),
         }
+        .with_quote()
     }
 
-    /// Start locked on an encrypted mailbox file; nothing is read until the passphrase is given.
+    /// Pick the quote for this session (kept until the app closes) and remember it so the next
+    /// start does not repeat it.
+    fn with_quote(mut self) -> Self {
+        self.next_quote();
+        self
+    }
+
+    fn next_quote(&mut self) {
+        self.quote = quotes::pick(&self.prefs.quotes, &self.prefs.last_quote, &mut quotes::os_random);
+        if let Some(q) = &self.quote {
+            self.prefs.last_quote = q.text.clone();
+        }
+        self.save_prefs();
+    }
+
+    fn save_prefs(&self) {
+        if let Some(p) = &self.prefs_path {
+            let _ = prefs::save(p, &self.prefs);
+        }
+    }
+
+    /// Start on a mailbox file. With a passphrase, nothing is read until it is given. Without one,
+    /// the welcome screen offers to open it (or to create it, or to continue as a guest), unless the
+    /// person chose to skip that screen.
     pub fn locked(path: PathBuf) -> Self {
         let mut app = Self::new();
         app.accounts = Vec::new();
         app.msg = None;
-        app.lock = Some(LockState { path, pass: String::new(), error: None, focused: false });
+        let mut pp = path.as_os_str().to_owned();
+        pp.push(".prefs.json");
+        app.prefs_path = Some(PathBuf::from(pp));
+        app.prefs = prefs::load(app.prefs_path.as_ref().unwrap());
+        app.db_path = Some(path.clone());
+        app.next_quote();
+        match store::protection_of(&path) {
+            Some(Protection::Passphrase) => app.lock = Some(LockState { path, pass: String::new(), error: None, focused: false }),
+            Some(Protection::KeyFile) if app.prefs.skip_welcome => {
+                if let Err(e) = app.open_keyfile_mailbox() {
+                    app.welcome = Some(Welcome { exists: true, name: String::new(), pass: String::new(), pass2: String::new(), error: Some(e) });
+                }
+            }
+            other => app.welcome = Some(Welcome { exists: other.is_some(), name: String::new(), pass: String::new(), pass2: String::new(), error: None }),
+        }
         app
     }
 
-    pub fn unlock(&mut self, pass: &str) -> Result<(), String> {
-        let path = self.lock.as_ref().map(|l| l.path.clone()).ok_or("already unlocked")?;
-        let conn = store::open_encrypted(&path, pass).map_err(|e| e.to_string())?;
+    fn finish_open(&mut self, conn: Connection) -> Result<(), String> {
         let accounts = reader::load_accounts(&conn, now()).map_err(|e| e.to_string())?;
         self.pending_db = reader::pending_outgoing(&conn).unwrap_or(0);
         self.accounts = accounts;
         self.conn = Some(conn);
         self.lock = None;
+        self.welcome = None;
         self.acct = self.accounts.iter().position(|a| !a.folders.is_empty()).unwrap_or(0);
         self.folder = 0;
         self.msg = None;
         Ok(())
+    }
+
+    pub fn unlock(&mut self, pass: &str) -> Result<(), String> {
+        let path = self.lock.as_ref().map(|l| l.path.clone()).ok_or("already unlocked")?;
+        let conn = store::open_encrypted(&path, pass).map_err(|e| e.to_string())?;
+        self.finish_open(conn)
+    }
+
+    fn open_keyfile_mailbox(&mut self) -> Result<(), String> {
+        let path = self.db_path.clone().ok_or("no mailbox file")?;
+        let conn = store::open_keyfile(&path).map_err(|e| e.to_string())?;
+        self.finish_open(conn)
+    }
+
+    /// Create a new mailbox. An empty passphrase is allowed: the person chose no passphrase.
+    pub fn create_mailbox(&mut self, name: &str, pass: &str, pass2: &str) -> Result<(), String> {
+        let path = self.db_path.clone().ok_or("no mailbox file")?;
+        if pass != pass2 {
+            return Err("The two passphrases do not match.".into());
+        }
+        if !pass.is_empty() && pass.chars().count() < 8 {
+            return Err("Use at least 8 characters, or leave it empty for no passphrase.".into());
+        }
+        let conn = if pass.is_empty() { store::open_keyfile(&path) } else { store::open_encrypted(&path, pass) }.map_err(|e| e.to_string())?;
+        self.prefs.display_name = Some(name.to_string());
+        self.prefs.sanitize();
+        self.save_prefs();
+        self.finish_open(conn)
+    }
+
+    /// A guest session: an empty mailbox in memory only. Nothing is written to disk.
+    pub fn open_guest(&mut self) -> Result<(), String> {
+        let conn = store::open_in_memory().map_err(|e| e.to_string())?;
+        self.guest = true;
+        self.finish_open(conn)
     }
 
     pub fn set_theme(&mut self, id: &str) {
@@ -218,12 +333,239 @@ impl GardenApp {
         }
     }
 
+    fn draw_quote(&self, ui: &mut Ui, p: &Palette, f: &dyn Fn(f32) -> FontId) {
+        let (text, by) = match &self.quote {
+            Some(q) => (q.text.clone(), q.by.clone()),
+            None => (quotes::FALLBACK.to_string(), String::new()),
+        };
+        ui.scope(|ui| {
+            ui.set_max_width(640.0);
+            let size = if text.chars().count() > 60 { 16.0 } else { 20.0 };
+            ui.add(egui::Label::new(egui::RichText::new(text).font(f(size)).color(p.text)).halign(Align::Center));
+            if !by.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(format!("— {by}")).font(f(13.0)).color(p.weak));
+            }
+        });
+    }
+
+    fn welcome_screen(&mut self, ctx: &egui::Context, p: &Palette, f: &dyn Fn(f32) -> FontId) {
+        let mut create = false;
+        let mut open = false;
+        let mut guest = false;
+        let mut settings = false;
+        egui::CentralPanel::default().frame(Frame::none().fill(p.bg)).show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 2.0 - 230.0).max(PAD));
+                self.draw_quote(ui, p, f);
+                ui.add_space(PAD * 2.0);
+                ui.label(egui::RichText::new("Sidequest Mail").font(f(26.0)).color(p.text));
+                ui.add_space(8.0);
+                let Some(w) = self.welcome.as_mut() else { return };
+                let greeting = match (&self.prefs.display_name, w.exists) {
+                    (Some(n), true) => format!("Welcome back, {n}."),
+                    (_, true) => "Welcome back.".to_string(),
+                    _ => "Create your mailbox. It stays on this computer.".to_string(),
+                };
+                ui.label(egui::RichText::new(greeting).font(f(14.0)).color(p.weak));
+                ui.add_space(PAD);
+                let field = |ui: &mut Ui, text: &mut String, hint: &str, secret: bool| {
+                    ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(text).password(secret).hint_text(hint).vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)))
+                };
+                if w.exists {
+                    open = ui.add_sized([320.0, 32.0], egui::Button::new("Open my mailbox")).clicked();
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("This mailbox has no passphrase.").font(f(12.0)).color(p.weak));
+                } else {
+                    field(ui, &mut w.name, "Your name (optional)", false);
+                    ui.add_space(8.0);
+                    field(ui, &mut w.pass, "Passphrase (optional)", true);
+                    ui.add_space(8.0);
+                    field(ui, &mut w.pass2, "Repeat passphrase", true);
+                    ui.add_space(8.0);
+                    create = ui.add_sized([320.0, 32.0], egui::Button::new(if w.pass.is_empty() { "Start without a passphrase" } else { "Create mailbox" })).clicked();
+                    ui.add_space(8.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(420.0);
+                        ui.add(egui::Label::new(egui::RichText::new("A passphrase keeps the mailbox private from anyone who uses this computer. You can add or remove one later in Settings.").font(f(12.0)).color(p.weak)).halign(Align::Center));
+                    });
+                }
+                if let Some(e) = &w.error {
+                    ui.add_space(8.0);
+                    ui.colored_label(style::readable(Color32::from_rgb(230, 80, 80), p.bg, p.text), e);
+                }
+                ui.add_space(PAD);
+                guest = ui.add_sized([320.0, 32.0], egui::Button::new("Continue as guest")).clicked();
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Guest: nothing is saved.").font(f(12.0)).color(p.weak));
+                ui.add_space(PAD);
+                settings = ui.link("⚙ Quotes").clicked();
+            });
+        });
+        if settings {
+            self.settings_open = true;
+        }
+        if guest {
+            if let Err(e) = self.open_guest() {
+                if let Some(w) = self.welcome.as_mut() {
+                    w.error = Some(e);
+                }
+            }
+        } else if open || create {
+            let (name, mut pass, mut pass2) = match self.welcome.as_mut() {
+                Some(w) => (w.name.clone(), std::mem::take(&mut w.pass), std::mem::take(&mut w.pass2)),
+                None => return,
+            };
+            let result = if open { self.open_keyfile_mailbox() } else { self.create_mailbox(&name, &pass, &pass2) };
+            pass.zeroize();
+            pass2.zeroize();
+            if let (Err(e), Some(w)) = (result, self.welcome.as_mut()) {
+                w.error = Some(e);
+            }
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = true;
+        let mut pw_action: Option<PwAction> = None;
+        let mut quotes_changed = false;
+        let mut show_another = false;
+        let protection = if self.conn.is_some() && !self.guest { self.db_path.as_deref().and_then(store::protection_of) } else { None };
+        egui::Window::new("Settings").anchor(Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).collapsible(false).resizable(false).default_width(480.0).show(ctx, |ui| {
+            ui.label(egui::RichText::new("Home quotes").strong().color(p.text));
+            ui.add_space(4.0);
+            let q = &mut self.prefs.quotes;
+            let mut on = q.on;
+            if ui.checkbox(&mut on, "Show a random quote on the welcome screen").changed() {
+                q.on = on;
+                quotes_changed = true;
+            }
+            ui.label(egui::RichText::new(format!("Off: it always says “{}”.", quotes::FALLBACK)).size(12.0).color(p.weak));
+            ui.add_enabled_ui(q.on, |ui| {
+                for (cat, key, label) in quotes::CATS {
+                    let mut v = q.enabled(key);
+                    let n = quotes::count(q, cat);
+                    let sub = if key == "custom" { format!("{n} saved") } else if key == "mine" { format!("{n} {}", if n == 1 { "saying" } else { "sayings" }) } else { format!("{n} {}", if n == 1 { "quote" } else { "quotes" }) };
+                    if ui.checkbox(&mut v, format!("{label}  ({sub})")).changed() {
+                        q.set_enabled(key, v);
+                        quotes_changed = true;
+                    }
+                }
+            });
+            if !quotes::any_available(q) {
+                ui.label(egui::RichText::new(format!("Nothing to show, so the welcome screen says “{}”.", quotes::FALLBACK)).size(12.0).color(p.weak));
+            }
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Add your own").strong().color(p.text));
+            ui.add(egui::TextEdit::multiline(&mut self.q_text).desired_rows(2).desired_width(f32::INFINITY).hint_text("Type a quote of your own"));
+            ui.add(egui::TextEdit::singleline(&mut self.q_by).desired_width(f32::INFINITY).hint_text("Who said it (optional)"));
+            ui.horizontal(|ui| {
+                if ui.button("Add quote").clicked() {
+                    if self.prefs.quotes.add_custom(&self.q_text, &self.q_by) {
+                        self.q_text.clear();
+                        self.q_by.clear();
+                        quotes_changed = true;
+                    }
+                }
+                show_another = ui.button("Show another now").clicked();
+            });
+            let mut remove = None;
+            for (i, c) in self.prefs.quotes.custom.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let by = if c.by.is_empty() { String::new() } else { format!(" — {}", c.by) };
+                    ui.add(egui::Label::new(egui::RichText::new(format!("“{}”{by}", c.t)).size(12.0).color(p.weak)).truncate());
+                    if ui.small_button("✕").on_hover_text("Remove this quote").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                self.prefs.quotes.custom.remove(i);
+                quotes_changed = true;
+            }
+            if let Some(prot) = protection {
+                ui.add_space(12.0);
+                ui.separator();
+                ui.label(egui::RichText::new("Passphrase").strong().color(p.text));
+                match prot {
+                    Protection::KeyFile => {
+                        ui.label(egui::RichText::new("This mailbox has no passphrase: it opens without asking. Anyone who can use this computer account can read it.").size(12.0).color(p.weak));
+                        let mut skip = self.prefs.skip_welcome;
+                        if ui.checkbox(&mut skip, "Skip the welcome screen and open straight away").changed() {
+                            self.prefs.skip_welcome = skip;
+                            quotes_changed = true;
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut self.pw_new).password(true).hint_text("New passphrase (8+ characters)"));
+                        ui.add(egui::TextEdit::singleline(&mut self.pw_new2).password(true).hint_text("Repeat passphrase"));
+                        if ui.button("Add a passphrase").clicked() {
+                            if self.pw_new != self.pw_new2 {
+                                self.pw_msg = Some("The two passphrases do not match.".into());
+                            } else if self.pw_new.chars().count() < 8 {
+                                self.pw_msg = Some("Use at least 8 characters.".into());
+                            } else {
+                                pw_action = Some(PwAction::Add(std::mem::take(&mut self.pw_new)));
+                            }
+                        }
+                    }
+                    Protection::Passphrase => {
+                        ui.label(egui::RichText::new("This mailbox asks for a passphrase when the app starts.").size(12.0).color(p.weak));
+                        if self.pw_confirm_remove {
+                            if ui.button("Yes, remove it: open without asking").clicked() {
+                                pw_action = Some(PwAction::Remove);
+                            }
+                        } else if ui.button("Remove the passphrase…").clicked() {
+                            self.pw_confirm_remove = true;
+                        }
+                    }
+                }
+                if let Some(m) = &self.pw_msg {
+                    ui.label(egui::RichText::new(m).size(12.0).color(style::readable(Color32::from_rgb(230, 80, 80), p.surface, p.text)));
+                }
+            }
+        });
+        if !open {
+            self.settings_open = false;
+        }
+        if quotes_changed {
+            self.prefs.sanitize();
+            self.save_prefs();
+        }
+        if show_another {
+            self.next_quote();
+        }
+        if let Some(a) = pw_action {
+            self.pw_confirm_remove = false;
+            let path = self.db_path.clone();
+            let r = match (&self.conn, path.as_deref(), a) {
+                (Some(c), Some(path), PwAction::Add(mut pw)) => {
+                    let r = store::add_passphrase(c, path, &pw);
+                    pw.zeroize();
+                    r
+                }
+                (Some(c), Some(path), PwAction::Remove) => store::remove_passphrase(c, path),
+                _ => Ok(()),
+            };
+            self.pw_new2.zeroize();
+            self.pw_new2.clear();
+            self.pw_msg = Some(match r {
+                Ok(()) => "Done.".into(),
+                Err(e) => e.to_string(),
+            });
+            egui::text_edit::TextEditState::default().store(ctx, egui::Id::new("pw-new"));
+        }
+    }
+
     fn lock_screen(&mut self, ctx: &egui::Context, p: &Palette, f: &dyn Fn(f32) -> FontId) {
         let id = egui::Id::new("garden-passphrase");
         let mut go = false;
         egui::CentralPanel::default().frame(Frame::none().fill(p.bg)).show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() / 2.0 - 150.0).max(PAD));
+                ui.add_space((ui.available_height() / 2.0 - 190.0).max(PAD));
+                self.draw_quote(ui, p, f);
+                ui.add_space(PAD * 2.0);
                 ui.label(egui::RichText::new("Sidequest Mail").font(f(26.0)).color(p.text));
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Your mailbox is encrypted. Enter your passphrase to open it.").font(f(14.0)).color(p.weak));
@@ -243,6 +585,10 @@ impl GardenApp {
                 if let Some(e) = &lock.error {
                     ui.add_space(8.0);
                     ui.colored_label(style::readable(Color32::from_rgb(230, 80, 80), p.bg, p.text), e);
+                }
+                ui.add_space(PAD);
+                if ui.link("⚙ Quotes").clicked() {
+                    self.settings_open = true;
                 }
             });
         });
@@ -279,13 +625,19 @@ impl GardenApp {
         let f = |size: f32| FontId::new(size, fam.clone());
         if self.lock.is_some() {
             self.lock_screen(ctx, &p, &f);
+            self.settings_window(ctx, &p);
+            return;
+        }
+        if self.welcome.is_some() {
+            self.welcome_screen(ctx, &p, &f);
+            self.settings_window(ctx, &p);
             return;
         }
         if self.accounts.iter().all(|a| a.folders.is_empty()) {
             egui::CentralPanel::default().frame(Frame::none().fill(p.bg)).show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() / 2.0 - 60.0).max(PAD));
-                    ui.label(egui::RichText::new("This mailbox has no mail yet").font(f(20.0)).color(p.text));
+                    ui.label(egui::RichText::new(if self.guest { "Guest session: nothing is saved" } else { "This mailbox has no mail yet" }).font(f(20.0)).color(p.text));
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new("Mirror an account into it with:  cargo run -p garden_imap --example mirror -- <this file>").font(f(13.0)).color(p.weak));
                 });
@@ -309,6 +661,10 @@ impl GardenApp {
                 ui.add_space(PAD);
                 ui.add_sized([320.0, 32.0], egui::TextEdit::singleline(&mut self.query).hint_text("Search this folder").vertical_align(Align::Center).margin(Margin::symmetric(12.0, 0.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add_sized([96.0, 32.0], egui::Button::new("Settings")).clicked() {
+                        self.settings_open = true;
+                    }
+                    ui.add_space(PAD / 2.0);
                     let mut chosen = self.current;
                     egui::ComboBox::from_id_salt("theme").width(160.0).selected_text(self.themes[self.current].1.name.clone()).show_ui(ui, |ui| {
                         for (i, (_, t)) in self.themes.iter().enumerate() {
@@ -325,7 +681,7 @@ impl GardenApp {
         egui::TopBottomPanel::bottom("status").exact_height(STATUS_H).frame(bar(p.surface)).show_separator_line(false).show(ctx, |ui| {
             let delivered = format!("Delivered by: {}", self.accounts[self.acct].delivered_by);
             let pending = if real { self.pending_db } else { self.outbox.len() as i64 };
-            let right = format!("Outbox: {pending} queued   ·   {}", if real { "Encrypted mailbox" } else { "Demo data" });
+            let right = format!("Outbox: {pending} queued   ·   {}", if self.guest { "Guest (nothing saved)" } else if real { "Encrypted mailbox" } else { "Demo data" });
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(delivered).size(12.0).color(p.weak)).truncate());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -537,6 +893,7 @@ impl GardenApp {
         if let Some(a) = action {
             self.apply(a);
         }
+        self.settings_window(ctx, &p);
         let _ = (TextStyle::Body, Rect::NOTHING);
     }
 }
@@ -679,5 +1036,71 @@ mod tests {
         let mut app = GardenApp::locked(path);
         app.unlock("pw").unwrap();
         assert!(frame(&mut app) > 0);
+    }
+
+    fn temp_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("garden-ui-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("mail.db")
+    }
+
+    #[test]
+    fn new_mailbox_can_be_created_without_a_passphrase() {
+        let path = temp_path("nopass");
+        let mut app = GardenApp::locked(path.clone());
+        assert!(app.welcome.is_some() && app.lock.is_none());
+        assert!(frame(&mut app) > 0, "welcome screen draws");
+        app.create_mailbox("Ada", "", "").unwrap();
+        assert!(app.welcome.is_none() && app.conn.is_some());
+        assert_eq!(store::protection_of(&path), Some(Protection::KeyFile));
+        drop(app);
+        // next start: welcome again (open), no password asked
+        let mut app = GardenApp::locked(path.clone());
+        assert!(app.welcome.as_ref().unwrap().exists);
+        assert_eq!(app.prefs.display_name.as_deref(), Some("Ada"));
+        app.open_keyfile_mailbox().unwrap();
+        // skip-welcome opens straight to the mailbox
+        app.prefs.skip_welcome = true;
+        app.save_prefs();
+        drop(app);
+        let app = GardenApp::locked(path);
+        assert!(app.welcome.is_none() && app.lock.is_none() && app.conn.is_some());
+    }
+
+    #[test]
+    fn creating_with_a_passphrase_checks_it_and_locks_next_time() {
+        let path = temp_path("withpass");
+        let mut app = GardenApp::locked(path.clone());
+        assert!(app.create_mailbox("", "short", "short").is_err());
+        assert!(app.create_mailbox("", "long enough pw", "different").is_err());
+        assert!(app.welcome.is_some());
+        app.create_mailbox("", "long enough pw", "long enough pw").unwrap();
+        drop(app);
+        let app = GardenApp::locked(path);
+        assert!(app.lock.is_some() && app.welcome.is_none());
+    }
+
+    #[test]
+    fn guest_session_writes_nothing() {
+        let path = temp_path("guest");
+        let mut app = GardenApp::locked(path.clone());
+        app.open_guest().unwrap();
+        assert!(app.guest && app.conn.is_some());
+        assert!(frame(&mut app) > 0);
+        assert!(!path.exists(), "no mailbox file was created");
+    }
+
+    #[test]
+    fn settings_window_and_quotes_render_and_persist() {
+        let path = temp_path("settings");
+        let mut app = GardenApp::locked(path.clone());
+        app.settings_open = true;
+        assert!(frame(&mut app) > 0);
+        assert!(app.prefs.quotes.add_custom("my own words", "me"));
+        app.save_prefs();
+        let again = GardenApp::locked(path);
+        assert_eq!(again.prefs.quotes.custom.len(), 1);
+        assert!(again.quote.is_some());
     }
 }
