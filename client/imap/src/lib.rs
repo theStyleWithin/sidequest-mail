@@ -4,11 +4,14 @@
 //! so syncing never changes anything on the server (no \Seen flags set, nothing moved or deleted).
 #![forbid(unsafe_code)]
 use garden_core::mirror::{Fetched, FolderState, MailSource};
+use imap::extensions::idle::{SetReadTimeout, WaitOutcome};
 use imap::types::Flag;
+use imap_proto::NameAttribute;
 use native_tls::TlsConnector;
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 #[derive(Debug)]
 pub struct ImapError(pub String);
@@ -92,11 +95,36 @@ pub fn is_loopback(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
 }
 
+/// The TLS stream, wrapped so IDLE can set a read timeout on it.
+pub struct Tls(native_tls::TlsStream<TcpStream>);
+
+impl Read for Tls {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+impl Write for Tls {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+impl SetReadTimeout for Tls {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> imap::Result<()> {
+        self.0.get_ref().set_read_timeout(timeout).map_err(imap::Error::Io)
+    }
+}
+
 pub struct ImapSource<T: Read + Write> {
     session: imap::Session<T>,
 }
 
-pub fn connect(cfg: &Config) -> Result<ImapSource<native_tls::TlsStream<TcpStream>>, ImapError> {
+/// How long to wait on the network before giving up on a connect or a silent server.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub fn connect(cfg: &Config) -> Result<ImapSource<Tls>, ImapError> {
     let mut builder = TlsConnector::builder();
     // TLS 1.2 or newer only: no fallback to the broken old versions.
     builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
@@ -107,13 +135,90 @@ pub fn connect(cfg: &Config) -> Result<ImapSource<native_tls::TlsStream<TcpStrea
         builder.danger_accept_invalid_certs(true).danger_accept_invalid_hostnames(true);
     }
     let tls = builder.build().map_err(|e| ImapError(e.to_string()))?;
-    let addr = (cfg.host.as_str(), cfg.port);
-    let client = match cfg.security {
-        Security::ImplicitTls => imap::connect(addr, cfg.host.as_str(), &tls)?,
-        Security::StartTls => imap::connect_starttls(addr, cfg.host.as_str(), &tls)?,
+    let tcp = {
+        use std::net::ToSocketAddrs;
+        let addrs: Vec<_> = (cfg.host.as_str(), cfg.port).to_socket_addrs().map_err(|e| ImapError(format!("could not find {}: {e}", cfg.host)))?.collect();
+        let mut last = None;
+        let mut found = None;
+        for a in addrs {
+            match TcpStream::connect_timeout(&a, CONNECT_TIMEOUT) {
+                Ok(s) => {
+                    found = Some(s);
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        found.ok_or_else(|| ImapError(last.map_or_else(|| "no address found".to_string(), |e| e.to_string())))?
     };
+    let secure = |tcp: TcpStream| tls.connect(cfg.host.as_str(), tcp).map(Tls).map_err(|e| ImapError(format!("secure connection failed: {e}")));
+    let client = match cfg.security {
+        Security::ImplicitTls => {
+            let mut c = imap::Client::new(secure(tcp)?);
+            c.read_greeting()?;
+            ImapClient::Tls(c)
+        }
+        Security::StartTls => {
+            let mut c = imap::Client::new(tcp);
+            c.read_greeting()?;
+            let caps = c.capabilities()?;
+            if !caps.has_str("STARTTLS") {
+                return Err(ImapError("the server does not offer STARTTLS, so the connection would not be encrypted".into()));
+            }
+            let mut tcp = c.into_inner()?;
+            starttls(&mut tcp)?;
+            let mut c = imap::Client::new(secure(tcp)?);
+            c.greeting_read = true; // the greeting came before STARTTLS
+            ImapClient::Tls(c)
+        }
+    };
+    let ImapClient::Tls(client) = client;
     let session = client.login(&cfg.username, &cfg.password).map_err(|(e, _)| ImapError(format!("login failed: {e}")))?;
     Ok(ImapSource { session })
+}
+
+/// Ask the server to switch this connection to TLS (RFC 3501 STARTTLS), and wait for its OK.
+fn starttls(tcp: &mut TcpStream) -> Result<(), ImapError> {
+    tcp.set_read_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| ImapError(e.to_string()))?;
+    tcp.write_all(b"sq1 STARTTLS\r\n").map_err(|e| ImapError(e.to_string()))?;
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    for _ in 0..8192 {
+        if tcp.read(&mut byte).map_err(|e| ImapError(format!("no answer to STARTTLS: {e}")))? == 0 {
+            return Err(ImapError("the server closed the connection during STARTTLS".into()));
+        }
+        if byte[0] != b'\n' {
+            line.push(byte[0]);
+            continue;
+        }
+        let text = String::from_utf8_lossy(&line).trim().to_string();
+        line.clear();
+        if let Some(rest) = text.strip_prefix("sq1 ") {
+            tcp.set_read_timeout(None).map_err(|e| ImapError(e.to_string()))?;
+            return if rest.to_ascii_uppercase().starts_with("OK") { Ok(()) } else { Err(ImapError(format!("the server refused STARTTLS: {rest}"))) };
+        }
+    }
+    Err(ImapError("the server's STARTTLS answer was too long".into()))
+}
+
+enum ImapClient {
+    Tls(imap::Client<Tls>),
+}
+
+impl ImapSource<Tls> {
+    /// Wait on the server until something changes in `folder` (IDLE), or `timeout` passes.
+    /// True if the server reported a change. Read-only: the folder is opened with EXAMINE.
+    pub fn wait_for_change(&mut self, folder: &str, timeout: Duration) -> Result<bool, ImapError> {
+        self.session.examine(folder)?;
+        let mut idle = self.session.idle();
+        idle.timeout(timeout).keepalive(false);
+        Ok(idle.wait_while(imap::extensions::idle::stop_on_any)? == WaitOutcome::MailboxChanged)
+    }
+
+    /// Does the server support IDLE?
+    pub fn supports_idle(&mut self) -> Result<bool, ImapError> {
+        Ok(self.session.capabilities()?.has_str("IDLE"))
+    }
 }
 
 /// Connect and sign in, reading nothing. Used by "Test connection" when adding an account.
@@ -134,7 +239,7 @@ impl<T: Read + Write> MailSource for ImapSource<T> {
         let names = self.session.list(Some(""), Some("*"))?;
         Ok(names
             .iter()
-            .filter(|n| !n.attributes().iter().any(|a| matches!(a, imap::types::NameAttribute::NoSelect)))
+            .filter(|n| !n.attributes().iter().any(|a| matches!(a, NameAttribute::NoSelect)))
             .map(|n| n.name().to_string())
             .collect())
     }

@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// How often an online mailbox checks for new mail.
+/// How often to check for mail when the server can't push it to us.
 const POLL: Duration = Duration::from_secs(60);
+/// A slow backstop while push (IDLE) is working, in case a notification is ever missed.
+const SAFETY_POLL: Duration = Duration::from_secs(10 * 60);
 
 pub(super) enum Event {
     Tested { seq: u64, result: Result<(), String> },
@@ -21,6 +24,10 @@ pub(super) enum Event {
     Sent { account_id: i64, result: Result<(), String> },
     Ejected { result: Result<(PathBuf, garden_core::eject::Summary), String> },
     Imported { result: Result<garden_core::eject::Imported, String> },
+    /// The server pushed a change in this account's inbox.
+    Pushed { account_id: i64 },
+    /// This account's server can't push; it is checked on a timer instead.
+    NoPush { account_id: i64 },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -77,6 +84,10 @@ pub(super) struct Online {
     pub sending: bool,
     last_poll: Option<Instant>,
     started: bool,
+    /// Accounts with a push watcher running (stop flag for each).
+    watchers: HashMap<i64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Accounts whose server can't push.
+    no_push: HashSet<i64>,
     pub add: Option<AddUi>,
     /// Set when going offline would leave mail behind. Lists what is missing.
     pub confirm_offline: Option<Vec<String>>,
@@ -88,7 +99,7 @@ pub(super) struct Online {
 impl Default for Online {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Online { on: false, key: None, tx, rx, health: HashMap::new(), signed_in: HashSet::new(), sending: false, last_poll: None, started: false, add: None, confirm_offline: None, remove_confirm: None, eject: None, note: None }
+        Online { on: false, key: None, tx, rx, health: HashMap::new(), signed_in: HashSet::new(), sending: false, last_poll: None, started: false, watchers: HashMap::new(), no_push: HashSet::new(), add: None, confirm_offline: None, remove_confirm: None, eject: None, note: None }
     }
 }
 
@@ -241,11 +252,49 @@ impl GardenApp {
         self.online.on = false;
         self.online.confirm_offline = None;
         self.online.health.clear();
+        self.stop_watchers();
         self.prefs.online = false;
         self.save_prefs();
     }
 
     // ---- background work -----------------------------------------------------------------------
+
+    pub(super) fn stop_watchers(&mut self) {
+        for (_, stop) in self.online.watchers.drain() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Start a push watcher (IMAP IDLE) for every signed-in account that has none yet.
+    fn start_watchers(&mut self, ctx: &egui::Context) {
+        if cfg!(test) || !self.online.on {
+            return;
+        }
+        let (Some(key), Some(db)) = (self.online.key.clone(), self.db_path.clone()) else { return };
+        // An account that was removed or lost its sign-in no longer needs a watcher.
+        let gone: Vec<i64> = self.online.watchers.keys().copied().filter(|id| !self.online.signed_in.contains(id)).collect();
+        for id in gone {
+            if let Some(stop) = self.online.watchers.remove(&id) {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let ids: Vec<i64> = self.online.signed_in.iter().copied().filter(|id| !self.online.watchers.contains_key(id) && !self.online.no_push.contains(id)).collect();
+        for id in ids {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.online.watchers.insert(id, stop.clone());
+            let (tx, ctx, key, db) = (self.online.tx.clone(), ctx.clone(), key.clone(), db.clone());
+            std::thread::spawn(move || {
+                let Some(creds) = store::open_with(&db, &key).ok().and_then(|c| accounts::credentials_for(&c, id).ok().flatten()) else { return };
+                net::watch(&creds, &stop, |w| {
+                    let _ = tx.send(match w {
+                        net::Watch::Changed => Event::Pushed { account_id: id },
+                        net::Watch::Unsupported => Event::NoPush { account_id: id },
+                    });
+                    ctx.request_repaint();
+                });
+            });
+        }
+    }
 
     pub(super) fn sync_all(&mut self, ctx: &egui::Context) {
         let ids: Vec<i64> = self.accounts.iter().map(|a| a.id).filter(|id| self.online.signed_in.contains(id)).collect();
@@ -356,6 +405,11 @@ impl GardenApp {
         let mut changed = false;
         while let Ok(ev) = self.online.rx.try_recv() {
             match ev {
+                Event::Pushed { account_id } => self.sync_account(ctx, account_id),
+                Event::NoPush { account_id } => {
+                    self.online.no_push.insert(account_id);
+                    self.online.watchers.remove(&account_id);
+                }
                 Event::Synced { account_id, result } => {
                     changed = true;
                     match result {
@@ -438,8 +492,12 @@ impl GardenApp {
             self.reload_accounts();
         }
         if self.online.on {
+            self.start_watchers(ctx);
+            // With push working for every account, a slow check is only a safety net.
+            let all_push = !self.online.signed_in.is_empty() && self.online.signed_in.iter().all(|id| self.online.watchers.contains_key(id) && !self.online.no_push.contains(id));
+            let every = if all_push { SAFETY_POLL } else { POLL };
             let busy = self.online.health.values().any(|h| *h == Health::Syncing);
-            if !busy && self.online.last_poll.is_none_or(|t| t.elapsed() >= POLL) {
+            if !busy && self.online.last_poll.is_none_or(|t| t.elapsed() >= every) {
                 self.sync_all(ctx);
             }
             ctx.request_repaint_after(Duration::from_secs(5));

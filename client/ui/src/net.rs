@@ -109,6 +109,63 @@ pub fn sync(db: &Path, key: &store::Key, account_id: i64, cap_mb: Option<u64>, k
     sync_with(db, key, account_id, &mut src, cap_mb, keep_free_mb, now)
 }
 
+/// What the push watcher found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Watch {
+    /// The server says something changed in the inbox.
+    Changed,
+    /// The server can't push (no IDLE); the caller falls back to checking on a timer.
+    Unsupported,
+}
+
+/// How long one IDLE wait lasts before it looks at the stop flag. Servers allow up to 29 minutes;
+/// a short wait means going offline or switching account takes effect within about a minute.
+const IDLE_SLICE: std::time::Duration = std::time::Duration::from_secs(55);
+
+/// Keep a connection open and call `notify(Watch)` whenever the inbox changes, until `stop` is set.
+/// Reconnects after trouble, waiting longer each time (up to five minutes). Reads nothing itself:
+/// a change just tells the app to run its normal sync.
+pub fn watch(creds: &Credentials, stop: &std::sync::atomic::AtomicBool, mut notify: impl FnMut(Watch)) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let cfg = imap_config(creds);
+    let mut wait = 5u64;
+    let sleep = |secs: u64, stop: &std::sync::atomic::AtomicBool| {
+        for _ in 0..secs {
+            if stop.load(Relaxed) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    };
+    while !stop.load(Relaxed) {
+        let mut src = match imap::connect(&cfg) {
+            Ok(s) => s,
+            Err(_) => {
+                sleep(wait, stop);
+                wait = (wait * 2).min(300);
+                continue;
+            }
+        };
+        match src.supports_idle() {
+            Ok(true) => {}
+            Ok(false) => return notify(Watch::Unsupported),
+            Err(_) => {
+                sleep(wait, stop);
+                wait = (wait * 2).min(300);
+                continue;
+            }
+        }
+        wait = 5;
+        while !stop.load(Relaxed) {
+            match src.wait_for_change("INBOX", IDLE_SLICE) {
+                Ok(true) => notify(Watch::Changed),
+                Ok(false) => {}
+                Err(_) => break, // reconnect
+            }
+        }
+    }
+}
+
 /// Send one built message, then keep a local record and remove the draft it came from.
 pub fn send(db: &Path, key: &store::Key, account_id: i64, draft_id: Option<i64>, to: &str, raw: &[u8]) -> Result<(), String> {
     let (creds, from) = {

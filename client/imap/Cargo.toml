@@ -6,7 +6,8 @@ description = "IMAP transport for the mirror engine (Proton Mail Bridge, Gmail, 
 
 [dependencies]
 garden_core = { path = ".." }
-imap = "2.4"
+imap = "3.0.0-alpha.15"
 native-tls = "0.2"
+imap-proto = "0.16"
 zeroize = "1"
 
